@@ -49,6 +49,8 @@ def _build_ollama():
     url = _setting("OLLAMA_BASE_URL", DEFAULT_OLLAMA_URL)
     try:
         pulled = [m.model for m in ollama.Client(host=url).list().models]
+        # Ollama lists "llama3.1" as "llama3.1:latest", so accept both.
+        pulled += [name.removesuffix(":latest") for name in pulled]
     except Exception as error:
         raise LLMConfigError(
             f"Can't reach Ollama at {url}. Is it running? ({error})"
@@ -74,19 +76,30 @@ def _read_provider(name, default, allowed):
     return value
 
 
-def get_llm():
-    """Start the provider named in LLM_PROVIDER, with LLM_FALLBACK as backup."""
+def _with_tools(model, tools):
+    """Hand the model its tools, if there are any."""
+    return model.bind_tools(tools) if tools else model
+
+
+def get_llm(tools=None):
+    """Start the provider named in LLM_PROVIDER, with LLM_FALLBACK as backup.
+
+    tools: optional list of @tool functions the model may ask to use.
+    Without it, the model just chats, as before.
+    """
     provider = _read_provider("LLM_PROVIDER", "groq", PROVIDERS)
     fallback = _read_provider("LLM_FALLBACK", "none", PROVIDERS + ("none",))
 
-    llm = BUILDERS[provider]()
+    # Tools go on each model before the fallback wrapper below, because the
+    # wrapped pair has no bind_tools method of its own.
+    llm = _with_tools(BUILDERS[provider](), tools)
 
     if fallback in ("none", provider):
         return llm
 
     # A broken backup shouldn't stop a working main model from starting.
     try:
-        backup = BUILDERS[fallback]()
+        backup = _with_tools(BUILDERS[fallback](), tools)
     except LLMConfigError as error:
         log.warning("Fallback '%s' not available, running without it: %s", fallback, error)
         return llm
