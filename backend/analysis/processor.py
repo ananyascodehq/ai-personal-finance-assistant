@@ -59,3 +59,36 @@ def clean_amount(df):
     clean = df.loc[keep_rows].copy()
     clean["Amount"] = amounts
     return clean, warnings
+
+def drop_blank_rows(df):
+    """Remove rows where every column is empty."""
+    return df.dropna(how="all")
+
+
+def clean_category(df):
+    """Tidy category names: trim spaces, Title Case. Blank becomes 'Uncategorized'.
+    Returns (clean_df, warnings)."""
+    warnings = []
+    df = df.copy()
+    cleaned = []
+    for index, raw in df["Category"].items():
+        text = "" if pd.isna(raw) else " ".join(str(raw).split()).title()
+        if text == "":
+            warnings.append(f"Row {index + 2}: missing category, set to 'Uncategorized'")
+            text = "Uncategorized"
+        cleaned.append(text)
+    df["Category"] = cleaned
+    return df, warnings
+
+
+def flag_duplicates(df):
+    """Warn about exact duplicate rows. They are kept, since repeat purchases can be real."""
+    warnings = []
+    duplicated = df.duplicated(keep="first")
+    for index in df.index[duplicated]:
+        row = df.loc[index]
+        warnings.append(
+            f"Row {index + 2}: possible duplicate of an earlier row "
+            f"({row['Date']}, {row['Category']}, {row['Amount']}) - kept"
+        )
+    return warnings
