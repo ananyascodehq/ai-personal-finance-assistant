@@ -1,14 +1,18 @@
-"""Where the chatbot's tools get their expense data.
+"""The chatbot's expense data and the tools that read it.
 
-Day 1: just the data layer. It loads one CSV, cleans it, and holds the
-result so every tool can read the same DataFrame.
+The loader reads one CSV, cleans it, and holds the result so every tool
+uses the same DataFrame. The tools wrap the functions in
+backend/analysis/metrics.py and do no calculations of their own.
 
     set_expense_file("data/test_data/01_nov_clean.csv")
-    df = get_expenses()
+    get_total_spend.invoke({})
 """
 
 from pathlib import Path
 
+from langchain_core.tools import tool
+
+from backend.analysis.metrics import spend_by_category, top_categories, total_spend
 from backend.analysis.processor import (
     InvalidExpenseFile,
     check_columns,
@@ -56,3 +60,49 @@ def get_expenses():
     if _expenses is None:
         set_expense_file(DEFAULT_EXPENSE_FILE)
     return _expenses
+
+
+@tool
+def get_total_spend() -> str:
+    """Total amount spent across all expenses.
+    Example question: "How much did I spend in total?" """
+    try:
+        total = total_spend(get_expenses())
+    except InvalidExpenseFile as error:
+        return str(error)
+
+    return f"Total spent: ₹{total:,.0f}"
+
+
+@tool
+def get_spend_by_category(category: str) -> str:
+    """Amount spent on one category, e.g. Food.
+    Example question: "How much did I spend on food?" """
+    try:
+        totals = spend_by_category(get_expenses())
+    except InvalidExpenseFile as error:
+        return str(error)
+
+    for name, amount in totals.items():
+        if name.lower() == category.strip().lower():
+            return f"Spent on {name}: ₹{amount:,.0f}"
+
+    return f"No category called {category}. Categories are: {', '.join(totals)}"
+
+
+@tool
+def get_top_categories(n: int = 3) -> str:
+    """The n biggest spending categories with amount and percent.
+    Example question: "What are my top 3 expense categories?" """
+    if n < 1:
+        return "n must be 1 or more."
+    try:
+        top = top_categories(get_expenses(), n)
+    except InvalidExpenseFile as error:
+        return str(error)
+
+    lines = [
+        f"{rank}. {item['category']}: ₹{item['amount']:,.0f} ({item['percent']}%)"
+        for rank, item in enumerate(top, start=1)
+    ]
+    return "Top categories:\n" + "\n".join(lines)
