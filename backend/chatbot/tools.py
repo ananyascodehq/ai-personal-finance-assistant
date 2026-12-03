@@ -42,6 +42,9 @@ def set_expense_file(path=DEFAULT_EXPENSE_FILE):
     df, warnings = clean_amount(df)
     df, category_warnings = clean_category(df)
 
+    if df.empty:
+        raise InvalidExpenseFile("No expenses found in the file.")
+
     _expenses = df
     _warnings = warnings + category_warnings
     _path = path
