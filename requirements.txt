@@ -14,9 +14,12 @@ langchain-ollama==1.2.0
 langchain-text-splitters==1.2.0
 langgraph==1.2.24
 numpy==2.5.5
+onnxruntime==1.32.0
+opencv-python-headless==5.1.0.95
 opentelemetry-api==1.45.2
 packaging==26.4
 pandas==3.1.1
+Pillow==13.0.0
 pluggy==1.7.0
 pydantic==2.14.4
 pydantic_core==2.50.5
@@ -26,6 +29,7 @@ pytest==9.2.0
 python-dateutil==4.0.0
 python-dotenv==1.2.4
 python-multipart==0.0.34
+rapidocr==3.10.0
 starlette==1.10.0
 typing-inspection==0.4.5
 typing_extensions==4.16.0
