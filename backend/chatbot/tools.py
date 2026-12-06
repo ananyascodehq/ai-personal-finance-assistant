@@ -12,7 +12,13 @@ from pathlib import Path
 
 from langchain_core.tools import tool
 
-from backend.analysis.metrics import spend_by_category, top_categories, total_spend
+from backend.analysis.metrics import (
+    highest_category,
+    spend_by_category,
+    top_categories,
+    total_spend,
+    unusual_expenses,
+)
 from backend.analysis.processor import (
     InvalidExpenseFile,
     check_columns,
@@ -106,3 +112,64 @@ def get_top_categories(n: int = 3) -> str:
         for rank, item in enumerate(top, start=1)
     ]
     return "Top categories:\n" + "\n".join(lines)
+
+
+@tool
+def get_highest_category() -> str:
+    """The category with the highest spending (mentions ties).
+    Example question: "Where did I spend the most?" """
+    try:
+        result = highest_category(get_expenses())
+    except InvalidExpenseFile as error:
+        return str(error)
+
+    names = result["categories"]
+    amount = result["amount"]
+    if len(names) == 1:
+        return f"Highest spending category: {names[0]} (₹{amount:,.0f})"
+    return f"Tie for highest: {' and '.join(names)}, each ₹{amount:,.0f}"
+
+
+@tool
+def get_unusual_expenses() -> str:
+    """Expenses much larger than usual for their category.
+    Example question: "Were there any unusual expenses?" """
+    try:
+        unusual = unusual_expenses(get_expenses())
+    except InvalidExpenseFile as error:
+        return str(error)
+
+    if not unusual:
+        return "No unusual expenses found."
+    lines = [f"- {item['date']}: {item['description']}. {item['reason']}" for item in unusual]
+    return "Unusual expenses:\n" + "\n".join(lines)
+
+
+@tool
+def get_saving_suggestions() -> str:
+    """Spending by category (biggest first) to base saving advice on.
+    Example question: "Where can I save money?" """
+    try:
+        expenses = get_expenses()
+        totals = spend_by_category(expenses)
+        top = top_categories(expenses, 3)
+    except InvalidExpenseFile as error:
+        return str(error)
+
+    lines = [f"- {name}: ₹{amount:,.0f}" for name, amount in totals.items()]
+    biggest = ", ".join(f"{item['category']} ({item['percent']}%)" for item in top)
+    return (
+        "Spending by category:\n" + "\n".join(lines)
+        + f"\nBiggest share of spending: {biggest}"
+        + "\nSuggest savings using only these numbers."
+    )
+
+
+EXPENSE_TOOLS = [
+    get_total_spend,
+    get_spend_by_category,
+    get_top_categories,
+    get_highest_category,
+    get_unusual_expenses,
+    get_saving_suggestions,
+]
