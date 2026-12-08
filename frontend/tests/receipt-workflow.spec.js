@@ -6,6 +6,7 @@ const grocery = fileURLToPath(new URL("../../data/test_receipts/grocery.png", im
 const fuel = fileURLToPath(new URL("../../data/test_receipts/fuel.jpg", import.meta.url));
 const processRoute = "**/api/receipts/process";
 const confirmRoute = "**/api/receipts/confirm";
+const convertRoute = "**/api/receipts/convert";
 const extraction = {
   merchant: "Alder Kite Market",
   date: "2026-12-05",
@@ -14,6 +15,9 @@ const extraction = {
   suggested_category: "Food",
   warnings: [],
   review_token: "synthetic-review-token",
+  supported_currencies: ["INR", "USD", "EUR", "CHF", "CAD"],
+  conversion_enabled: false,
+  date_needs_review: false,
 };
 
 test("validates file selection, previews JPEG and PNG, and revokes replaced or cleared URLs", async ({ page }) => {
@@ -223,7 +227,17 @@ test("uses the actual backend for isolated OCR reviews and saves exactly the rev
   await expect(inr).not.toBeChecked();
   await expect(page.getByText(/OCR did not establish the payable currency/)).toBeVisible();
   await expect(page.getByLabel("Transaction date")).toHaveValue("2026-12-05");
-  await expect(page.getByLabel("Amount (INR)")).toHaveValue("950.00");
+  await expect(page.getByLabel("Original currency")).toHaveValue("");
+  await expect(page.getByLabel("Original receipt amount")).toHaveValue("950.00");
+  const amount = page.getByLabel("Amount (INR)");
+  await expect(amount).toHaveValue("");
+  await inr.check();
+  await page.getByRole("button", { name: "Confirm & Add Expense" }).click();
+  await expect(page.getByRole("alert")).toContainText("Enter a positive amount");
+  await checkCsvAbsent();
+  await page.getByLabel("Original currency").selectOption("INR");
+  await expect(amount).toHaveValue("950.00");
+  await expect(inr).not.toBeChecked();
   await expect(page.getByLabel("Category")).toHaveValue("Food");
   await merchant.fill("Alder Kite Market Reviewed");
   await page.getByLabel("Category").fill("House Supplies");
@@ -248,4 +262,204 @@ test("uses the actual backend for isolated OCR reviews and saves exactly the rev
   await expect(merchant).toHaveValue(/Alder Kite Market/i);
   await expect(inr).not.toBeChecked();
   expect(await readFile(expenseCsvPath, "utf8")).toBe(expectedCsv);
+});
+
+test("keeps an explicit INR receipt simple even when reference rates are available", async ({ page }) => {
+  const requests = [];
+  page.on("request", (request) => {
+    if (request.url().endsWith("/api/receipts/convert")) requests.push(request.url());
+  });
+  await page.route(processRoute, (route) => route.fulfill({ json: { ...extraction, conversion_enabled: true } }));
+  await page.goto("/");
+  await page.getByLabel("Receipt image").setInputFiles(grocery);
+  await page.getByRole("button", { name: "Process Receipt" }).click();
+  await expect(page.getByLabel("Amount (INR)")).toHaveValue("950.00");
+  await expect(page.getByRole("heading", { name: "Currency conversion" })).toHaveCount(0);
+  await expect(page.locator("form")).toHaveAttribute("aria-busy", "false");
+  await page.getByLabel("I confirm the amount is in INR").check();
+  expect(requests).toEqual([]);
+});
+
+test("automatically converts reviewed foreign fields and discards stale rate responses", async ({ page }) => {
+  await page.route(processRoute, (route) => route.fulfill({
+    json: {
+      ...extraction, currency: "CHF", amount: "54.50", date: "2007-07-29",
+      conversion_enabled: true, date_needs_review: true,
+    },
+  }));
+  const requests = [];
+  let releaseFirst;
+  let firstSettled;
+  const firstResponse = new Promise((resolve) => { releaseFirst = resolve; });
+  const firstDone = new Promise((resolve) => { firstSettled = resolve; });
+  let releaseReplacement;
+  let replacementSettled;
+  const replacementResponse = new Promise((resolve) => { releaseReplacement = resolve; });
+  const replacementDone = new Promise((resolve) => { replacementSettled = resolve; });
+  await page.route(convertRoute, async (route) => {
+    const body = route.request().postDataJSON();
+    requests.push(body);
+    const first = requests.length === 1;
+    const replacing = body.original_amount === "99.00";
+    if (first) await firstResponse;
+    if (replacing) await replacementResponse;
+    await route.fulfill({ json: {
+      original_currency: body.original_currency,
+      original_amount: body.original_amount,
+      exchange_rate: first ? "31.00" : "55.50",
+      provider: "Simulated Frankfurter v2",
+      rate_source: "reference",
+      effective_date: "2007-07-27",
+      converted_amount: first ? "1689.50" : "555.00",
+      warnings: ["Reference rates may differ from your bank or card settlement rate."],
+      conversion_token: first ? "old-proof" : "current-proof",
+    } }).catch((error) => {
+      if (!first && !replacing) throw error;
+    });
+    if (first) firstSettled();
+    if (replacing) replacementSettled();
+  });
+  await page.goto("/");
+  await page.getByLabel("Receipt image").setInputFiles(grocery);
+  await page.getByRole("button", { name: "Process Receipt" }).click();
+  const reference = page.getByRole("button", { name: "Get reference rate" });
+  const acceptDate = page.getByRole("button", { name: "Use this transaction date" });
+  await expect(acceptDate).toBeVisible();
+  await expect(reference).toBeDisabled();
+  await expect(page.getByLabel("Original currency")).toHaveValue("CHF");
+  await expect(page.getByLabel("Original receipt amount")).toHaveValue("54.50");
+  expect(requests).toHaveLength(0);
+  await acceptDate.click();
+  await expect.poll(() => requests.length).toBe(1);
+  await expect(page.getByRole("button", { name: "Confirm & Add Expense" })).toBeDisabled();
+
+  await page.getByLabel("Original currency").selectOption("EUR");
+  await page.getByLabel("Original receipt amount").fill("10.00");
+  await page.getByLabel("Transaction date").fill("2007-07-30");
+  await expect(page.getByLabel("Amount (INR)")).toHaveValue("555.00");
+  expect(requests.at(-1)).toEqual({
+    original_currency: "EUR", original_amount: "10.00",
+    transaction_date: "2007-07-30", review_token: extraction.review_token,
+  });
+  await expect(page.getByText("Simulated Frankfurter v2", { exact: true })).toBeVisible();
+  await expect(page.getByText("2007-07-27", { exact: true })).toBeVisible();
+  await expect(page.getByText("1 EUR = 55.50 INR")).toBeVisible();
+  releaseFirst();
+  await firstDone;
+  await expect(page.getByLabel("Amount (INR)")).toHaveValue("555.00");
+
+  const confirmation = page.getByLabel(/I confirm the amount is in INR/);
+  await expect(confirmation).toHaveAccessibleName(/reviewed the effective rate date/);
+  await confirmation.check();
+  await page.getByLabel("Amount (INR)").fill("552.00");
+  await expect(confirmation).not.toBeChecked();
+  await expect(page.getByText("Simulated Frankfurter v2", { exact: true })).toHaveCount(0);
+  await page.getByLabel("Original receipt amount").fill("99.00");
+  await reference.click();
+  await expect.poll(() => requests.at(-1)?.original_amount).toBe("99.00");
+  await page.getByLabel("Receipt image").setInputFiles(fuel);
+  await expect(page.getByRole("heading", { name: "Currency conversion" })).toHaveCount(0);
+  releaseReplacement();
+  await replacementDone;
+  await expect(page.getByLabel("Amount (INR)")).toHaveCount(0);
+});
+
+test("requires a currency choice for an ambiguous symbol and applies a manual rate after a failure", async ({ page }) => {
+  await page.route(processRoute, (route) => route.fulfill({
+    json: { ...extraction, currency: "$", amount: "10.00", date: "2007-07-30", conversion_enabled: true },
+  }));
+  const requests = [];
+  await page.route(convertRoute, (route) => {
+    const body = route.request().postDataJSON();
+    requests.push(body);
+    if (!body.manual_rate) return route.fulfill({ status: 504, json: { detail: { code: "rate_timeout" } } });
+    return route.fulfill({ json: {
+      original_currency: body.original_currency, original_amount: body.original_amount,
+      converted_amount: "825.00", exchange_rate: body.manual_rate, provider: "Simulated manual entry", rate_source: "manual",
+      effective_date: null, conversion_token: "manual-proof", warnings: [],
+    } });
+  });
+  let saved;
+  await page.route(confirmRoute, (route) => {
+    saved = route.request().postDataJSON();
+    return route.fulfill({ status: 201, json: saved });
+  });
+  await page.goto("/");
+  await page.getByLabel("Receipt image").setInputFiles(grocery);
+  await page.getByRole("button", { name: "Process Receipt" }).click();
+  const selector = page.getByLabel("Original currency");
+  await expect(selector).toHaveValue("");
+  await expect(page.getByLabel("Original receipt amount")).toHaveValue("10.00");
+  await expect(page.getByLabel("Amount (INR)")).toHaveValue("");
+  expect(requests).toHaveLength(0);
+  await selector.selectOption("INR");
+  await expect(page.getByLabel("Amount (INR)")).toHaveValue("");
+  await selector.selectOption("USD");
+  await expect(page.getByRole("alert")).toContainText("timed out");
+  await expect(page.getByRole("button", { name: "Retry reference rate" })).toBeEnabled();
+  await page.getByText("Enter a manual exchange rate", { exact: true }).click();
+  await page.getByLabel("Manual rate (INR per unit)").fill("82.50");
+  await page.getByRole("button", { name: "Apply manual rate" }).click();
+  await expect(page.getByLabel("Amount (INR)")).toHaveValue("825.00");
+  await expect(page.getByText("Simulated manual entry", { exact: true })).toBeVisible();
+  const confirmation = page.getByLabel("I confirm the amount is in INR");
+  await expect(confirmation).not.toBeChecked();
+  await confirmation.check();
+  await page.getByRole("button", { name: "Confirm & Add Expense" }).click();
+  await expect(page.getByRole("heading", { name: "Expense added" })).toBeVisible();
+  expect(saved.amount_source).toBe("manual_rate");
+  expect(saved.amount).toBe("825.00");
+  expect(saved.conversion).toEqual({ original_currency: "USD", original_amount: "10.00", conversion_token: "manual-proof" });
+  expect(requests.map((body) => body.manual_rate)).toEqual([undefined, "82.50"]);
+});
+
+test("uses the original OCR amount after currency selection and saves exactly one simulated conversion", async ({ page }, testInfo) => {
+  const path = testInfo.config.metadata.expenseCsvPath;
+  const readExisting = () => readFile(path, "utf8").catch((error) => {
+    if (error.code === "ENOENT") return "";
+    throw error;
+  });
+  const before = await readExisting();
+  await page.goto("/");
+  await page.getByLabel("Receipt image").setInputFiles(grocery);
+  await page.getByRole("button", { name: "Process Receipt" }).click();
+  await expect(page.getByLabel("Merchant name")).toHaveValue(/Alder Kite Market/i);
+  await page.getByLabel("Merchant name").fill("Synthetic Converted Expense");
+  await page.getByLabel("Transaction date").fill("2007-07-30");
+  await expect(page.getByLabel("Original receipt amount")).toHaveValue("950.00");
+  await expect(page.getByLabel("Amount (INR)")).toHaveValue("");
+  const conversion = page.waitForRequest((request) => request.url().endsWith("/api/receipts/convert"));
+  await page.getByLabel("Original currency").selectOption("CHF");
+  expect((await conversion).postDataJSON()).toMatchObject({ original_currency: "CHF", original_amount: "950.00" });
+  await expect(page.getByLabel("Amount (INR)")).toHaveValue("31783.20");
+  await expect(page.getByText("Simulated Frankfurter v2", { exact: true })).toBeVisible();
+  expect(await readExisting()).toBe(before);
+  const confirmation = page.getByLabel("I confirm the amount is in INR");
+  await expect(confirmation).not.toBeChecked();
+  await confirmation.check();
+  const saved = page.waitForResponse((response) => response.url().endsWith("/api/receipts/confirm"));
+  await page.getByRole("button", { name: "Confirm & Add Expense" }).click();
+  expect((await saved).status()).toBe(201);
+  await expect(page.getByRole("heading", { name: "Expense added" })).toBeVisible();
+  const expected = (before || "Date,Category,Amount,Description\r\n")
+    + "2007-07-30,Food,31783.20,Synthetic Converted Expense\r\n";
+  expect(await readExisting()).toBe(expected);
+});
+
+test("keeps an unsupported OCR currency and original amount visible for manual review", async ({ page }) => {
+  const requests = [];
+  page.on("request", (request) => {
+    if (request.url().endsWith("/api/receipts/convert")) requests.push(request.url());
+  });
+  await page.route(processRoute, (route) => route.fulfill({
+    json: { ...extraction, currency: "SEK", amount: "54.50", conversion_enabled: true },
+  }));
+  await page.goto("/");
+  await page.getByLabel("Receipt image").setInputFiles(grocery);
+  await page.getByRole("button", { name: "Process Receipt" }).click();
+  await expect(page.getByLabel("Original currency")).toHaveValue("SEK");
+  await expect(page.getByLabel("Original receipt amount")).toHaveValue("54.50");
+  await expect(page.getByLabel("Amount (INR)")).toHaveValue("");
+  await expect(page.getByText(/Reference conversion for SEK is unavailable/)).toBeVisible();
+  expect(requests).toEqual([]);
 });

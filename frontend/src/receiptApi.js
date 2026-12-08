@@ -9,7 +9,22 @@ const ERROR_MESSAGES = {
   invalid_confirmation: "Check the reviewed fields and make sure the amount is in INR and uses a supported decimal value.",
   invalid_review: "Choose the image again and process the receipt before confirming.",
   manual_inr_required: "Enter a verified INR amount manually. A foreign amount cannot be saved directly as INR.",
+  original_currency_required: "Select INR only if the original payable amount was in INR. Otherwise enter a verified INR equivalent.",
   receipt_amount_mismatch: "Review the amount again before confirming.",
+  invalid_conversion: "Check the original currency, amount, transaction date and any manual rate.",
+  invalid_conversion_evidence: "Refresh the conversion or enter the INR amount manually.",
+  conversion_expired: "The conversion expired. Refresh the rate or enter the INR amount manually.",
+  unsupported_currency: "Choose a supported original currency.",
+  invalid_conversion_date: "Choose a transaction date today or earlier.",
+  converted_amount_out_of_range: "The converted INR amount is outside the supported expense range.",
+  rate_provider_disabled: "Automatic reference rates are disabled. Enter a verified rate or INR amount manually.",
+  rate_provider_busy: "Too many rate requests are in progress. Try again.",
+  rate_not_found: "No reference rate is available for that currency and date.",
+  rate_not_supported: "The provider could not supply a rate for that currency and date.",
+  rate_unavailable: "The exchange rate provider is unavailable. Enter a manual rate or try again.",
+  rate_timeout: "The exchange rate request timed out.",
+  rate_limited: "The exchange rate provider is rate limiting requests. Try again later.",
+  invalid_rate_response: "The exchange rate provider returned an invalid response.",
   invalid_expense_csv: "The configured expense file has an incompatible format.",
   storage_failed: "The expense could not be saved. Try again.",
 };
@@ -38,6 +53,16 @@ export function processImage(baseUrl, file, signal) {
   const body = new FormData();
   body.append("image", file);
   return post(baseUrl, "process", { body, signal }, 200, "The receipt could not be processed. Try again.");
+}
+
+export function convertReceipt(baseUrl, original, signal) {
+  return post(
+    baseUrl,
+    "convert",
+    { headers: { "Content-Type": "application/json" }, body: JSON.stringify(original), signal },
+    200,
+    "The receipt amount could not be converted.",
+  );
 }
 
 export function confirmExpense(baseUrl, reviewed) {

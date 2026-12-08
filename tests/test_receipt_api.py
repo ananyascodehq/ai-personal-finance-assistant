@@ -14,9 +14,10 @@ from backend.analysis.metrics import spend_by_category, total_spend
 from backend.analysis.processor import check_columns, clean_amount, clean_category, load_csv
 from backend.main import app
 from backend.receipts import storage as storage_module
+from backend.receipts.currency import SUPPORTED_CURRENCIES, ReceiptCurrencyConverter
 from backend.receipts.image_processor import DEFAULT_MAX_FILE_BYTES
 from backend.receipts.ocr_engine import OCRLine, OCRResult, ReceiptOCRError
-from backend.receipts.router import _review_token, get_expense_storage, get_receipt_service
+from backend.receipts.router import _review_token, get_currency_converter, get_expense_storage, get_receipt_service
 from backend.receipts.service import ReceiptProcessingService
 from backend.receipts.storage import ReceiptExpenseStorage
 
@@ -38,6 +39,7 @@ REVIEWED = {
 def client(tmp_path, monkeypatch):
     expense_path = tmp_path / "runtime" / "expenses.csv"
     monkeypatch.setenv("EXPENSE_CSV_PATH", str(expense_path))
+    monkeypatch.delenv("RECEIPT_ENABLE_LIVE_RATES", raising=False)
     with TestClient(app) as http:
         yield http, expense_path
 
@@ -62,6 +64,219 @@ def rows(path):
         return list(csv.reader(stream))
 
 
+@pytest.fixture
+def reference_provider(monkeypatch):
+    opener = Mock(side_effect=lambda request, timeout: BytesIO(
+        b'{"base":"CHF","quote":"INR","date":"2007-07-30","rate":33.456}'
+    ))
+    converter = ReceiptCurrencyConverter(enabled=True, open_url=opener)
+    monkeypatch.setitem(app.dependency_overrides, get_currency_converter, lambda: converter)
+    return opener
+
+
+def conversion_request(token, **changes):
+    return {
+        "original_currency": "CHF", "original_amount": "54.50",
+        "transaction_date": "2007-07-30", "review_token": token, **changes,
+    }
+
+
+def converted_review(token, result):
+    return {
+        **REVIEWED,
+        "merchant": "Alpine House",
+        "date": result["transaction_date"],
+        "amount": result["converted_amount"],
+        "amount_source": "conversion",
+        "review_token": token,
+        "conversion": {key: result[key] for key in ("original_currency", "original_amount", "conversion_token")},
+    }
+
+
+@pytest.mark.parametrize(("total", "currency"), [("Total CHF 54.50", "CHF"), ("Total 54.50", None)])
+def test_swiss_conversion_preserves_existing_rows_and_integrates_with_readers(client, recognizer, reference_provider, monkeypatch, total, currency):
+    from backend.chatbot import tools as chatbot_tools
+
+    http, path = client
+    recognizer.recognize.return_value = OCRResult(tuple(OCRLine(line) for line in (
+        "Alpine House", "Silver Ridge", "30.07.2007", total, "Equivalent EUR 36.33",
+    )))
+    processed = upload(http, (FIXTURES / "grocery.png").read_bytes()).json()
+    assert processed["conversion_enabled"] is True
+    assert processed["date_needs_review"] is False
+    assert (processed["currency"], processed["amount"]) == (currency, "54.50")
+    assert not path.exists()
+
+    path.parent.mkdir()
+    prior = b"Date,Category,Amount,Description\n2007-07-29,Travel,10.00,Wren Station\n"
+    path.write_bytes(prior)
+    token = processed["review_token"]
+    result = http.post("/api/receipts/convert", json=conversion_request(token, original_amount=processed["amount"]))
+    assert result.status_code == 200
+    body = result.json()
+    assert body["conversion_token"]
+    assert {key: value for key, value in body.items() if key != "conversion_token"} == {
+        "original_currency": "CHF", "original_amount": "54.50", "target_currency": "INR",
+        "exchange_rate": "33.456", "transaction_date": "2007-07-30", "effective_date": "2007-07-30",
+        "converted_amount": "1823.35", "provider": "Frankfurter v2", "rate_source": "reference",
+        "warnings": ["Reference rates may differ from your bank or card settlement rate."],
+    }
+    assert path.read_bytes() == prior
+    outbound = reference_provider.call_args.args[0]
+    assert outbound.full_url == "https://api.frankfurter.dev/v2/rate/CHF/INR?date=2007-07-30"
+    assert outbound.data is None
+
+    confirmed = http.post("/api/receipts/confirm", json=converted_review(token, body))
+    assert confirmed.status_code == 201
+    assert confirmed.json()["amount"] == "1823.35"
+    assert path.read_bytes().startswith(prior)
+    assert rows(path) == [
+        HEADER, ["2007-07-29", "Travel", "10.00", "Wren Station"],
+        ["2007-07-30", "Food", "1823.35", "Alpine House"],
+    ]
+    data, warnings = clean_amount(check_columns(load_csv(path)))
+    assert warnings == []
+    assert total_spend(data) == pytest.approx(1833.35)
+    assert spend_by_category(data) == {"Food": 1823.35, "Travel": 10.0}
+    for attribute in ("_expenses", "_warnings", "_path"):
+        monkeypatch.setattr(chatbot_tools, attribute, getattr(chatbot_tools, attribute))
+    assert chatbot_tools.set_expense_file(path) == []
+    assert chatbot_tools.get_expenses().equals(data)
+
+
+def test_requires_fresh_matching_conversion_and_explicit_inr_confirmation(client, reference_provider, monkeypatch):
+    from backend.receipts import router as receipt_router
+
+    http, path = client
+    token = _review_token("CHF", Decimal("54.50"))
+    other_receipt = _review_token("CHF", Decimal("54.50"))
+    assert token != other_receipt
+    monkeypatch.setattr(receipt_router, "time", lambda: 1000)
+    result = http.post("/api/receipts/convert", json=conversion_request(token)).json()
+    reviewed = converted_review(token, result)
+    evidence = reviewed["conversion"]
+    proof = evidence["conversion_token"]
+    tampered = ("1" if proof[0] == "0" else "0") + proof[1:]
+    for update in (
+        {"conversion": None},
+        {"conversion": {**evidence, "conversion_token": "malformed"}},
+        {"conversion": {**evidence, "conversion_token": tampered}},
+        {"conversion": {**evidence, "original_currency": "EUR"}},
+        {"conversion": {**evidence, "original_amount": "55.00"}},
+        {"date": "2007-07-31"},
+        {"amount": "1823.34"},
+        {"review_token": other_receipt},
+        {"amount_source": "manual"},
+        {"amount_source": "manual_rate"},
+        {"inr_confirmed": False},
+    ):
+        response = http.post("/api/receipts/confirm", json={**reviewed, **update})
+        assert response.status_code == 422
+        assert not path.exists()
+    monkeypatch.setattr(receipt_router, "time", lambda: 1000 + receipt_router._CONVERSION_TOKEN_TTL)
+    expired = http.post("/api/receipts/confirm", json=reviewed)
+    assert expired.status_code == 422
+    assert expired.json()["detail"]["code"] == "conversion_expired"
+    assert not path.exists()
+    manual = {**reviewed, "amount_source": "manual", "amount": "1823.34", "conversion": None}
+    assert http.post("/api/receipts/confirm", json=manual).status_code == 201
+    assert rows(path)[1][2] == "1823.34"
+
+
+def test_provider_conversion_can_round_to_same_numeric_amount(client, reference_provider):
+    reference_provider.side_effect = lambda request, timeout: BytesIO(
+        b'{"base":"CHF","quote":"INR","date":"2007-07-30","rate":1.0001}'
+    )
+    http, path = client
+    token = _review_token("CHF", Decimal("10.00"))
+    result = http.post("/api/receipts/convert", json=conversion_request(token, original_amount="10.00"))
+    assert result.json()["converted_amount"] == "10.00"
+    reviewed = converted_review(token, result.json())
+    assert http.post("/api/receipts/confirm", json=reviewed).status_code == 201
+    assert rows(path)[1][2] == "10.00"
+
+
+def test_manual_rate_and_direct_inr_work_with_provider_disabled(client):
+    http, path = client
+    token = _review_token("CHF", Decimal("54.50"))
+    details = conversion_request(token)
+    disabled = http.post("/api/receipts/convert", json=details)
+    assert disabled.status_code == 503
+    assert disabled.json()["detail"]["code"] == "rate_provider_disabled"
+    identity = http.post("/api/receipts/convert", json={**details, "original_currency": "INR"})
+    assert identity.status_code == 200
+    assert identity.json()["exchange_rate"] == "1"
+    assert identity.json()["converted_amount"] == "54.50"
+    assert identity.json()["conversion_token"] is None
+    unconverted = {**REVIEWED, "review_token": token, "amount": "54.50"}
+    assert http.post("/api/receipts/confirm", json=unconverted).status_code == 422
+    manual = http.post("/api/receipts/convert", json={**details, "manual_rate": "1.00001"})
+    assert manual.status_code == 200
+    assert manual.json()["effective_date"] is None
+    assert manual.json()["provider"] == "Manual entry"
+    assert manual.json()["rate_source"] == "manual"
+    assert manual.json()["converted_amount"] == "54.50"
+    assert not path.exists()
+    reviewed = converted_review(token, manual.json())
+    mislabeled = http.post("/api/receipts/confirm", json=reviewed)
+    assert mislabeled.status_code == 422
+    assert mislabeled.json()["detail"]["code"] == "invalid_conversion_evidence"
+    reviewed["amount_source"] = "manual_rate"
+    assert http.post("/api/receipts/confirm", json=reviewed).status_code == 201
+    assert rows(path)[1][2] == "54.50"
+
+
+@pytest.mark.parametrize("update", [
+    {"original_currency": "$"}, {"original_currency": "ZZZ"},
+    {"transaction_date": "2007-02-29"}, {"transaction_date": "9999-01-01"},
+    {"original_amount": "1e2"}, {"original_amount": "0"}, {"original_amount": -1},
+    {"original_amount": "NaN"}, {"original_amount": "1" * 65}, {"manual_rate": "Infinity"},
+    {"manual_rate": "0"}, {"manual_rate": "-1"}, {"provider_url": "https://example.test"},
+    {"review_token": "invalid"},
+])
+def test_invalid_conversion_fields_do_not_request_rates_or_access_storage(client, reference_provider, update):
+    http, path = client
+    token = _review_token("CHF", Decimal("54.50"))
+    result = http.post("/api/receipts/convert", json=conversion_request(token, **update))
+    assert result.status_code == 422
+    assert "example.test" not in result.text
+    assert not path.parent.exists()
+    reference_provider.assert_not_called()
+
+
+def test_earlier_rate_returns_effective_date_and_review_warning(client, reference_provider):
+    reference_provider.side_effect = lambda request, timeout: BytesIO(
+        b'{"base":"CHF","quote":"INR","date":"2007-07-27","rate":33.456}'
+    )
+    http, path = client
+    token = _review_token("CHF", Decimal("54.50"))
+    result = http.post("/api/receipts/convert", json=conversion_request(token, transaction_date="2007-07-29"))
+    assert result.status_code == 200
+    assert result.json()["effective_date"] == "2007-07-27"
+    assert result.json()["transaction_date"] == "2007-07-29"
+    assert any("Review the effective date" in warning for warning in result.json()["warnings"])
+    assert not path.exists()
+
+
+@pytest.mark.parametrize(("notation", "currency"), [("$", "$"), ("¥", "¥"), ("Rs. ", "RS")])
+def test_ambiguous_notation_can_be_corrected_after_review(client, recognizer, notation, currency):
+    http, path = client
+    recognizer.recognize.return_value = OCRResult(tuple(OCRLine(line) for line in (
+        "Market House", "Date: 05/07/2007", f"Total {notation}54.50",
+    )))
+    processed = upload(http, (FIXTURES / "grocery.png").read_bytes())
+    assert processed.status_code == 200
+    body = processed.json()
+    assert body["currency"] == currency
+    assert body["date_needs_review"] is True
+    details = conversion_request(body["review_token"], manual_rate="33.456")
+    assert http.post("/api/receipts/convert", json={**details, "original_currency": currency}).status_code == 422
+    result = http.post("/api/receipts/convert", json=details)
+    assert result.status_code == 200
+    assert result.json()["converted_amount"] == "1823.35"
+    assert not path.exists()
+
+
 @pytest.mark.parametrize("fixture_name", ["grocery.png", "fuel.jpg"])
 def test_process_validates_actual_format_and_does_not_save(client, recognizer, monkeypatch, fixture_name):
     http, expense_path = client
@@ -77,8 +292,12 @@ def test_process_validates_actual_format_and_does_not_save(client, recognizer, m
         "date": "2026-12-05",
         "amount": "950.00",
         "currency": "INR",
+        "foreign_only": False,
         "suggested_category": "Food",
         "warnings": [],
+        "conversion_enabled": False,
+        "supported_currencies": list(SUPPORTED_CURRENCIES),
+        "date_needs_review": False,
     }
     recognizer.recognize.assert_called_once()
     storage_dependency.assert_not_called()
@@ -146,7 +365,8 @@ def test_swiss_receipt_requires_a_separate_confirmed_manual_inr_amount(client, r
 
 
 @pytest.mark.parametrize(("total", "value", "ocr_status"), [
-    ("Total 54.50", "54.50", 201),
+    ("Total INR 54.50", "54.50", 201),
+    ("Total 54.50", "54.50", 422),
     ("Total 54.50", "54.51", 422),
     ("Total $54.50", "54.50", 422),
     ("Total CHF 54.50 / EUR 36.33", "54.50", 422),
@@ -164,6 +384,33 @@ def test_unverified_currency_and_missing_amount_confirmation(client, recognizer,
     result = http.post("/api/receipts/confirm", json=request)
     assert result.status_code == ocr_status
     assert expense_path.exists() == (ocr_status == 201)
+
+
+@pytest.mark.parametrize(("total", "currency", "can_verify_inr"), [
+    ("Total 54.50", None, True),
+    ("Total Rs. 54.50", "RS", True),
+    ("Total $54.50", "$", False),
+    ("Total ¥54.50", "¥", False),
+    ("Total INR 54.50 EUR", None, True),
+    ("Total CHF 54.50 EUR", None, False),
+    ("Total SEK 54.50", "SEK", False),
+    ("Total CHF 54.50", "CHF", False),
+])
+def test_copying_an_extracted_amount_to_inr_requires_original_currency_review(client, recognizer, total, currency, can_verify_inr):
+    http, path = client
+    recognizer.recognize.return_value = OCRResult((OCRLine("Alder Kite Market"), OCRLine(total)))
+    processed = upload(http, (FIXTURES / "grocery.png").read_bytes()).json()
+    assert (processed["amount"], processed["currency"]) == ("54.50", currency)
+    assert processed["foreign_only"] is not can_verify_inr
+    reviewed = {**REVIEWED, "amount": "054.500", "review_token": processed["review_token"]}
+    rejected = http.post("/api/receipts/confirm", json=reviewed)
+    assert rejected.status_code == 422
+    expected_error = "original_currency_required" if can_verify_inr else "manual_inr_required"
+    assert rejected.json()["detail"]["code"] == expected_error
+    assert not path.exists()
+    verified = http.post("/api/receipts/confirm", json={**reviewed, "verified_original_currency": "INR"})
+    assert verified.status_code == (201 if can_verify_inr else 422)
+    assert path.exists() == can_verify_inr
 
 
 @pytest.mark.parametrize("data", [b"", b"not an image"])
@@ -474,7 +721,8 @@ def test_real_ocr_review_and_confirmation(client, monkeypatch):
         "category": "House Supplies",
         "currency": "INR",
         "inr_confirmed": True,
-        "amount_source": "ocr",
+        "amount_source": "manual",
+        "verified_original_currency": "INR",
         "review_token": extracted["review_token"],
     })
     assert confirmed.status_code == 201

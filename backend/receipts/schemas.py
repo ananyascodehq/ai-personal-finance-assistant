@@ -14,6 +14,7 @@ class ExtractedReceipt(BaseModel):
     date: Date | None = None
     amount: Annotated[Decimal, Field(gt=0, allow_inf_nan=False)] | None = None
     currency: str | None = None  # Recognized code or unresolved notation attached to the amount.
+    foreign_only: bool = False  # Currency evidence for the payable amount excludes INR.
     category: str | None = None
     warnings: list[str] = Field(default_factory=list)
     raw_text: str = ""

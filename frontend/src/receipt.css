@@ -31,7 +31,8 @@
   font-weight: 600;
 }
 
-.receipt-card input:not([type="checkbox"]) {
+.receipt-card input:not([type="checkbox"]),
+.receipt-card select {
   box-sizing: border-box;
   width: 100%;
   min-width: 0;
@@ -129,6 +130,45 @@
 .receipt-fields {
   display: grid;
   gap: 0.85rem;
+}
+
+.receipt-conversion {
+  margin-top: 1rem;
+  padding: 0.85rem;
+  border: 1px solid var(--receipt-border);
+  border-radius: 0.55rem;
+}
+
+.receipt-conversion h3 {
+  margin: 0 0 0.75rem;
+  font-size: 1.05rem;
+}
+
+.receipt-rate {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 0.35rem 0.75rem;
+  overflow-wrap: anywhere;
+}
+
+.receipt-rate dt {
+  font-weight: 600;
+}
+
+.receipt-rate dd {
+  margin: 0;
+}
+
+.receipt-manual-rate,
+.receipt-manual-rate label,
+.receipt-manual-rate button,
+.receipt-conversion-toggle,
+.receipt-final-amount {
+  margin-top: 0.75rem;
+}
+
+.receipt-manual-rate summary {
+  cursor: pointer;
 }
 
 .receipt-card .receipt-checkbox {

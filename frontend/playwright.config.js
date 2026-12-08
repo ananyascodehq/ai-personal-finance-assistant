@@ -25,7 +25,7 @@ export default defineConfig({
   webServer: [
     {
       cwd: root,
-      command: `${python} -m uvicorn backend.main:app --host 127.0.0.1 --port 8011 --no-access-log`,
+      command: `${python} -m uvicorn tests.receipt_browser_app:app --host 127.0.0.1 --port 8011 --no-access-log`,
       url: `${apiUrl}/openapi.json`,
       env: { EXPENSE_CSV_PATH: expenseCsvPath },
     },

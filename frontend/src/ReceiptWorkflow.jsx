@@ -1,11 +1,15 @@
 import { useEffect, useId, useRef, useState } from "react";
-import { confirmExpense, processImage } from "./receiptApi.js";
+import { confirmExpense, convertReceipt, processImage } from "./receiptApi.js";
 import "./receipt.css";
 
 const MAX_FILE_BYTES = 10 * 1024 * 1024;
 const ACCEPTED_TYPES = ["image/jpeg", "image/png"];
 const CATEGORIES = ["Food", "Travel", "Shopping", "Bills", "Entertainment", "Health", "Uncategorized"];
 const AMBIGUOUS_CURRENCIES = ["$", "¥", "RS"];
+
+function isPositiveDecimal(value) {
+  return /^[0-9]+(?:\.[0-9]+)?$/.test(value) && /[1-9]/.test(value);
+}
 
 function validateImage(file) {
   if (!file.size) return "The selected file is empty. Choose another image.";
@@ -33,45 +37,144 @@ function ReceiptPreview({ file }) {
   );
 }
 
-function ReceiptReview({ extracted, saving, error, onConfirm }) {
+function ReceiptReview({ extracted, saving, error, onConfirm, apiBaseUrl }) {
   const heading = useRef(null);
   const categoriesId = useId();
+  const conversionHeading = useId();
+  const pendingConversion = useRef(null);
+  const currencies = extracted.supported_currencies ?? [];
   const ambiguousCurrency = AMBIGUOUS_CURRENCIES.includes(extracted.currency);
-  const foreignCurrency = extracted.currency && extracted.currency !== "INR" && !ambiguousCurrency;
-  const manualAmount = !extracted.amount || foreignCurrency || ambiguousCurrency;
+  const unresolvedCurrency = !extracted.currency || ambiguousCurrency;
+  const canReuseOriginalAsInr = !extracted.foreign_only
+    && (!extracted.currency || ["INR", "RS"].includes(extracted.currency));
+  const foreignCurrency = !unresolvedCurrency && extracted.currency !== "INR";
+  const unsupportedCurrency = foreignCurrency && !currencies.includes(extracted.currency);
   const [draft, setDraft] = useState({
     merchant: extracted.merchant ?? "",
     date: extracted.date ?? "",
-    amount: manualAmount ? "" : extracted.amount,
+    amount: extracted.currency === "INR" ? extracted.amount ?? "" : "",
     category: extracted.suggested_category ?? "",
   });
   const [inRupees, setInRupees] = useState(false);
   const [amountEdited, setAmountEdited] = useState(false);
   const [validation, setValidation] = useState("");
+  const [showConversion, setShowConversion] = useState(extracted.currency !== "INR");
+  const [originalCurrency, setOriginalCurrency] = useState(unresolvedCurrency ? "" : extracted.currency);
+  const [originalAmount, setOriginalAmount] = useState(extracted.amount ?? "");
+  const [dateReviewed, setDateReviewed] = useState(!extracted.date_needs_review);
+  const [manualRate, setManualRate] = useState("");
+  const [requestedManualRate, setRequestedManualRate] = useState(null);
+  const [referenceMode, setReferenceMode] = useState(true);
+  const [retry, setRetry] = useState(0);
+  const [conversion, setConversion] = useState(null);
+  const [conversionError, setConversionError] = useState("");
+  const [converting, setConverting] = useState(false);
+  const sourceAmount = originalAmount.trim();
+  const sourceAmountValid = sourceAmount.length <= 64 && isPositiveDecimal(sourceAmount);
+  const hasConvertibleCurrency = currencies.includes(originalCurrency) && originalCurrency !== "INR";
+  const canConvert = Boolean(hasConvertibleCurrency && dateReviewed
+    && /^\d{4}-\d{2}-\d{2}$/.test(draft.date) && sourceAmountValid);
+  const amount = conversion?.converted_amount ?? draft.amount;
+  const earlierRate = conversion?.effective_date && conversion.effective_date !== draft.date;
 
   useEffect(() => heading.current.focus(), []);
+
+  useEffect(() => {
+    if (!canConvert || (!requestedManualRate && !(extracted.conversion_enabled && referenceMode))) return;
+    const controller = new AbortController();
+    pendingConversion.current = controller;
+    setConverting(true);
+    setInRupees(false);
+    const timer = setTimeout(async () => {
+      try {
+        const result = await convertReceipt(apiBaseUrl, {
+          original_currency: originalCurrency,
+          original_amount: originalAmount.trim(),
+          transaction_date: draft.date,
+          review_token: extracted.review_token,
+          ...(requestedManualRate && { manual_rate: requestedManualRate }),
+        }, controller.signal);
+        if (pendingConversion.current === controller) {
+          setConversion(result);
+          setInRupees(false);
+        }
+      } catch (failure) {
+        if (pendingConversion.current === controller && failure.name !== "AbortError") {
+          setConversionError(failure.message);
+        }
+      } finally {
+        if (pendingConversion.current === controller) {
+          pendingConversion.current = null;
+          setConverting(false);
+        }
+      }
+    }, requestedManualRate ? 0 : 300);
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+      if (pendingConversion.current === controller) pendingConversion.current = null;
+    };
+  }, [apiBaseUrl, canConvert, draft.date, extracted.conversion_enabled, extracted.review_token,
+    originalAmount, originalCurrency, referenceMode, requestedManualRate, retry]);
+
+  function clearConversion() {
+    pendingConversion.current?.abort();
+    pendingConversion.current = null;
+    setConverting(false);
+    setConversion(null);
+    setConversionError("");
+    setRequestedManualRate(null);
+    setInRupees(false);
+  }
 
   function edit(event) {
     const { name, value } = event.target;
     setDraft({ ...draft, [name]: value });
     setValidation("");
     setInRupees(false);
-    if (name === "amount") setAmountEdited(true);
+    if (name === "date") {
+      clearConversion();
+      setDateReviewed(true);
+    }
+    if (name === "amount") {
+      clearConversion();
+      setReferenceMode(false);
+      setAmountEdited(true);
+    }
+  }
+
+  function editOriginal(currency, value) {
+    clearConversion();
+    setOriginalCurrency(currency);
+    setOriginalAmount(value);
+    setDraft({ ...draft, amount: currency === "INR" && canReuseOriginalAsInr ? value : "" });
+    setAmountEdited(true);
+    setValidation("");
+  }
+
+  function requestRate(rate = null) {
+    clearConversion();
+    setDraft({ ...draft, amount: "" });
+    setValidation("");
+    setReferenceMode(rate === null);
+    setRequestedManualRate(rate);
+    setRetry(retry + 1);
   }
 
   function submit(event) {
     event.preventDefault();
-    const { merchant, date, amount, category } = draft;
+    if (converting || pendingConversion.current) return;
+    const { merchant, date, category } = draft;
     const value = amount.trim();
     if (!merchant.trim() || !category.trim() || !date || !event.currentTarget.elements.date.validity.valid) {
       setValidation("Enter a merchant, a valid transaction date, and a category.");
-    } else if (!/^[0-9]+(?:\.[0-9]+)?$/.test(value) || !/[1-9]/.test(value)) {
+    } else if (!isPositiveDecimal(value)) {
       setValidation("Enter a positive amount using digits and a decimal point if needed.");
     } else if (!inRupees) {
       setValidation("Confirm that the reviewed amount is in INR.");
     } else {
       setValidation("");
-      onConfirm({
+      const reviewed = {
         merchant: merchant.trim(),
         date,
         amount: value,
@@ -80,7 +183,18 @@ function ReceiptReview({ extracted, saving, error, onConfirm }) {
         inr_confirmed: inRupees,
         amount_source: amountEdited ? "manual" : "ocr",
         review_token: extracted.review_token,
-      });
+      };
+      if (conversion?.conversion_token) {
+        reviewed.amount_source = conversion.rate_source === "manual" ? "manual_rate" : "conversion";
+        reviewed.conversion = {
+          original_currency: originalCurrency,
+          original_amount: sourceAmount,
+          conversion_token: conversion.conversion_token,
+        };
+      } else if (unresolvedCurrency && canReuseOriginalAsInr && originalCurrency === "INR") {
+        reviewed.verified_original_currency = "INR";
+      }
+      onConfirm(reviewed);
     }
   }
 
@@ -93,19 +207,19 @@ function ReceiptReview({ extracted, saving, error, onConfirm }) {
           {foreignCurrency && (
             <li>
               The receipt shows {extracted.currency}{extracted.amount ? ` ${extracted.amount}` : ""}.
-              The original amount cannot be saved as INR. Manually enter an INR equivalent if you can verify it.
+              The original amount cannot be saved as INR. Review the converted amount or enter a verified INR equivalent.
             </li>
           )}
           {ambiguousCurrency && (
-            <li>Verify the original currency and manually enter the amount in INR.</li>
+            <li>Verify and select the original currency before requesting a rate.</li>
           )}
           {extracted.currency === null && (
-            <li>OCR did not establish the payable currency. Verify the amount in INR before confirming.</li>
+            <li>OCR did not establish the payable currency. Check the receipt and select its original currency.</li>
           )}
           {extracted.warnings.map((warning, index) => <li key={index}>{warning}</li>)}
         </ul>
       )}
-      <form onSubmit={submit} noValidate aria-busy={saving}>
+      <form onSubmit={submit} noValidate aria-busy={saving || converting}>
         <fieldset disabled={saving}>
           <div className="receipt-fields">
             <label>
@@ -117,10 +231,6 @@ function ReceiptReview({ extracted, saving, error, onConfirm }) {
               <input name="date" type="date" max="9999-12-31" value={draft.date} onChange={edit} required />
             </label>
             <label>
-              Amount (INR)
-              <input name="amount" inputMode="decimal" value={draft.amount} onChange={edit} placeholder="0.00" required />
-            </label>
-            <label>
               Category
               <input name="category" list={categoriesId} value={draft.category} onChange={edit} required />
             </label>
@@ -128,15 +238,100 @@ function ReceiptReview({ extracted, saving, error, onConfirm }) {
               {CATEGORIES.map((category) => <option key={category} value={category} />)}
             </datalist>
           </div>
+          {!showConversion && (
+            <button type="button" className="receipt-secondary receipt-conversion-toggle" onClick={() => setShowConversion(true)}>
+              Change receipt currency
+            </button>
+          )}
+          {showConversion && (
+            <section className="receipt-conversion" aria-labelledby={conversionHeading}>
+              <h3 id={conversionHeading}>Currency conversion</h3>
+              <div className="receipt-fields">
+                <label>
+                  Original currency
+                  <select value={originalCurrency} onChange={(event) => editOriginal(event.target.value, originalAmount)}>
+                    <option value="">Select currency</option>
+                    {unsupportedCurrency && <option value={extracted.currency}>{extracted.currency} (conversion unavailable)</option>}
+                    {currencies.map((currency) => <option key={currency} value={currency}>{currency}</option>)}
+                  </select>
+                </label>
+                <label>
+                  Original receipt amount
+                  <input inputMode="decimal" value={originalAmount} onChange={(event) => editOriginal(originalCurrency, event.target.value)} />
+                </label>
+              </div>
+              {unsupportedCurrency && originalCurrency === extracted.currency && (
+                <p>Reference conversion for {extracted.currency} is unavailable. You can enter a verified INR amount.</p>
+              )}
+              {unresolvedCurrency && originalCurrency === "INR" && !canReuseOriginalAsInr && (
+                <p>Select the original foreign currency to convert it, or enter a verified INR equivalent.</p>
+              )}
+              {hasConvertibleCurrency && (
+                <>
+                  {!sourceAmountValid && <p>Enter a positive original amount using digits and an optional decimal point.</p>}
+                  {!draft.date && <p>Enter the transaction date to request a rate.</p>}
+                  {draft.date && !dateReviewed && (
+                    <div className="receipt-actions">
+                      <button type="button" className="receipt-secondary" onClick={() => setDateReviewed(true)}>
+                        Use this transaction date
+                      </button>
+                    </div>
+                  )}
+                  {extracted.conversion_enabled ? (
+                    <div className="receipt-actions">
+                      <button type="button" className="receipt-secondary" disabled={!canConvert || converting} onClick={() => requestRate()}>
+                        {conversionError ? "Retry reference rate" : "Get reference rate"}
+                      </button>
+                    </div>
+                  ) : <p>Automatic reference rates are disabled.</p>}
+                  {converting && <p role="status">Converting to INR…</p>}
+                  {conversionError && <p role="alert" className="receipt-error">{conversionError}</p>}
+                  {conversion && (
+                    <dl className="receipt-rate" aria-live="polite">
+                      <dt>Exchange rate</dt>
+                      <dd>1 {conversion.original_currency} = {conversion.exchange_rate} INR</dd>
+                      <dt>Source</dt>
+                      <dd>{conversion.provider}</dd>
+                      {conversion.effective_date && <><dt>Effective date</dt><dd>{conversion.effective_date}</dd></>}
+                    </dl>
+                  )}
+                  {conversion?.warnings.length > 0 && (
+                    <ul className="receipt-warnings">
+                      {conversion.warnings.map((warning) => <li key={warning}>{warning}</li>)}
+                    </ul>
+                  )}
+                  <details className="receipt-manual-rate">
+                    <summary>Enter a manual exchange rate</summary>
+                    <label>
+                      Manual rate (INR per unit)
+                      <input inputMode="decimal" value={manualRate} onChange={(event) => {
+                        clearConversion();
+                        setReferenceMode(false);
+                        setManualRate(event.target.value);
+                      }} />
+                    </label>
+                    <button type="button" className="receipt-secondary"
+                      disabled={!canConvert || converting || manualRate.trim().length > 64 || !isPositiveDecimal(manualRate.trim())}
+                      onClick={() => requestRate(manualRate.trim())}>Apply manual rate</button>
+                  </details>
+                </>
+              )}
+            </section>
+          )}
+          <label className="receipt-final-amount">
+            Amount (INR)
+            <input name="amount" inputMode="decimal" value={amount} onChange={edit} placeholder="0.00" required />
+          </label>
           <label className="receipt-checkbox">
             <input type="checkbox" required checked={inRupees} onChange={(event) => {
               setInRupees(event.target.checked);
               setValidation("");
             }} />
             I confirm the amount is in INR
+            {earlierRate ? " and I reviewed the effective rate date" : ""}
           </label>
           {(validation || error) && <p className="receipt-error" role="alert">{validation || error}</p>}
-          <button type="submit">{saving ? "Saving expense…" : "Confirm & Add Expense"}</button>
+          <button type="submit" disabled={converting}>{saving ? "Saving expense…" : "Confirm & Add Expense"}</button>
         </fieldset>
       </form>
     </section>
@@ -253,7 +448,7 @@ export function ReceiptWorkflow({ apiBaseUrl = "" }) {
         {processing && <p role="status">Reading the receipt image…</p>}
         {!extracted && error && <p className="receipt-error" role="alert">{error}</p>}
       </section>
-      {extracted && <ReceiptReview extracted={extracted} saving={saving} error={error} onConfirm={save} />}
+      {extracted && <ReceiptReview extracted={extracted} saving={saving} error={error} onConfirm={save} apiBaseUrl={apiBaseUrl} />}
       {expense && <SavedReceipt expense={expense} onStartOver={() => {
         selectImage(null);
         requestAnimationFrame(() => input.current?.focus());

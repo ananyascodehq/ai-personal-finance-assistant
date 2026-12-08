@@ -5,7 +5,8 @@ import json
 from collections.abc import AsyncIterator
 from decimal import Decimal
 from hashlib import sha256
-from secrets import token_bytes
+from secrets import token_bytes, token_hex
+from time import time
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -20,18 +21,23 @@ from starlette.responses import JSONResponse
 from .api_schemas import (
     ConfirmedExpenseResponse,
     ConfirmedReceiptRequest,
+    ReceiptConversionRequest,
+    ReceiptConversionResponse,
     ReceiptError,
     ReceiptErrorResponse,
     ReceiptProcessingResponse,
 )
-from .extractor import AMBIGUOUS_CURRENCIES
+from .currency import SUPPORTED_CURRENCIES, ConversionError, ReceiptCurrencyConverter, rounded_inr_amount
+from .extractor import is_foreign_currency
 from .image_processor import DEFAULT_MAX_FILE_BYTES, ReceiptImageError, ReceiptImageLimitError
 from .ocr_engine import ReceiptOCRError
 from .service import ReceiptProcessingService
 from .storage import ExpenseStorageError, InvalidExpenseSchema, ReceiptExpenseStorage
 
 _service = ReceiptProcessingService()
+_currency_converter = ReceiptCurrencyConverter()
 _REVIEW_KEY = token_bytes(32)
+_CONVERSION_TOKEN_TTL = 15 * 60
 _MAX_MULTIPART_BYTES = DEFAULT_MAX_FILE_BYTES + 64 * 1024
 _VALIDATION_MESSAGES = {
     "merchant": "Enter a non-empty merchant name using plain text.",
@@ -40,8 +46,15 @@ _VALIDATION_MESSAGES = {
     "category": "Enter a non-empty category using plain text.",
     "currency": "Confirm the amount is in INR. Other currencies are unsupported.",
     "inr_confirmed": "Explicitly confirm that the reviewed amount is in INR.",
-    "amount_source": "Specify whether OCR or manual entry supplied the amount.",
+    "amount_source": "Specify how the reviewed INR amount was obtained.",
     "review_token": "Process the receipt again before confirming.",
+}
+_CONVERSION_VALIDATION_MESSAGES = {
+    "original_currency": "Choose a supported three-letter currency code.",
+    "original_amount": "Enter a positive original amount as a plain decimal string.",
+    "transaction_date": "Enter a valid transaction date in YYYY-MM-DD format.",
+    "manual_rate": "Enter a positive exchange rate as a plain decimal string.",
+    "review_token": "Process the receipt again before converting.",
 }
 
 
@@ -66,29 +79,81 @@ def _review_signature(payload: str) -> str:
     return hmac.digest(_REVIEW_KEY, payload.encode("ascii"), "sha256").hex()
 
 
-def _review_token(currency: str | None, amount: Decimal | None) -> str:
-    # Keep OCR evidence bound to the review without retaining uploads or receipt records.
-    payload = json.dumps([currency, _amount_digest(amount)]).encode("ascii").hex()
+def _review_token(currency: str | None, amount: Decimal | None, foreign_only: bool = False) -> str:
+    # The nonce makes two receipts with the same OCR result distinct without server-side receipt state.
+    evidence = [currency, _amount_digest(amount), foreign_only or is_foreign_currency(currency), token_hex(12)]
+    payload = json.dumps(evidence, separators=(",", ":")).encode("ascii").hex()
     return f"{payload}.{_review_signature(payload)}"
 
 
-def _validate_review(receipt: ConfirmedReceiptRequest) -> None:
-    payload, signature = receipt.review_token.split(".")
+def _read_review(token: str) -> tuple[str | None, str | None, bool]:
+    payload, signature = token.split(".")
     if not hmac.compare_digest(signature, _review_signature(payload)):
-        raise _error(422, "invalid_review", "Process the receipt again before confirming.")
-    currency, original = json.loads(bytes.fromhex(payload))
+        raise _error(422, "invalid_review", "Process the receipt again before continuing.")
+    currency, original, foreign_only, _ = json.loads(bytes.fromhex(payload))
+    return currency, original, foreign_only
+
+
+def _conversion_token(request: ReceiptConversionRequest, result: ReceiptConversionResponse) -> str:
+    evidence = [
+        sha256(request.review_token.encode("ascii")).hexdigest(),
+        request.original_currency,
+        _amount_digest(request.original_amount),
+        request.transaction_date.isoformat(),
+        format(result.exchange_rate, "f"),
+        result.effective_date.isoformat() if result.effective_date else None,
+        result.rate_source,
+        _amount_digest(result.converted_amount),
+        int(time()) + _CONVERSION_TOKEN_TTL,
+    ]
+    payload = json.dumps(evidence, separators=(",", ":")).encode("ascii").hex()
+    return f"{payload}.{_review_signature(f'conversion:{payload}')}"
+
+
+def _validate_conversion(receipt: ConfirmedReceiptRequest) -> None:
+    conversion = receipt.conversion
+    if conversion is None:
+        raise _error(422, "invalid_conversion_evidence", "Obtain a new conversion or enter the INR amount manually.")
+    payload, signature = conversion.conversion_token.split(".")
+    if not hmac.compare_digest(signature, _review_signature(f"conversion:{payload}")):
+        raise _error(422, "invalid_conversion_evidence", "Obtain a new conversion or enter the INR amount manually.")
+    review, currency, original, date, _, _, rate_source, converted, expiry = json.loads(bytes.fromhex(payload))
+    if time() >= expiry:
+        raise _error(422, "conversion_expired", "The conversion expired. Refresh the rate or enter the INR amount manually.")
+    expected_source = "manual" if receipt.amount_source == "manual_rate" else "reference"
+    if (
+        review != sha256(receipt.review_token.encode("ascii")).hexdigest()
+        or currency != conversion.original_currency or original != _amount_digest(conversion.original_amount)
+        or date != receipt.date.isoformat() or converted != _amount_digest(receipt.amount)
+        or rate_source != expected_source
+    ):
+        raise _error(422, "invalid_conversion_evidence", "The reviewed fields changed. Obtain a new conversion or enter the INR amount manually.")
+
+
+def _validate_review(receipt: ConfirmedReceiptRequest) -> None:
+    currency, original, foreign_only = _read_review(receipt.review_token)
+    if receipt.amount_source in {"conversion", "manual_rate"}:
+        _validate_conversion(receipt)
+        return
+    if receipt.conversion is not None:
+        raise _error(422, "invalid_conversion_evidence", "Submit conversion evidence only with a calculated conversion.")
     same_amount = original == _amount_digest(receipt.amount)
-    foreign = currency is not None and currency != "INR" and currency not in AMBIGUOUS_CURRENCIES
-    needs_manual = original is None or (currency is not None and currency != "INR")
-    if (needs_manual and receipt.amount_source != "manual") or (foreign and same_amount):
-        raise _error(422, "manual_inr_required", "Enter a verified INR amount manually.")
-    if receipt.amount_source == "ocr" and not same_amount:
-        raise _error(422, "receipt_amount_mismatch", "Mark changes to the extracted amount as a manual entry.")
+    if receipt.amount_source == "ocr":
+        if currency != "INR" or original is None:
+            raise _error(422, "manual_inr_required", "Review the original currency or enter a verified INR amount.")
+        if not same_amount:
+            raise _error(422, "receipt_amount_mismatch", "Mark changes to the extracted amount as a manual entry.")
+    elif same_amount and currency != "INR":
+        if foreign_only:
+            raise _error(422, "manual_inr_required", "Enter a verified INR amount manually.")
+        if receipt.verified_original_currency != "INR":
+            raise _error(422, "original_currency_required", "Select INR only if the original payable amount was in INR.")
 
 
 class _ReceiptRoute(APIRoute):
     def get_route_handler(self):
         handle = super().get_route_handler()
+        is_conversion = self.path.endswith("/convert")
 
         async def sanitized_handler(request: Request):
             try:
@@ -96,9 +161,10 @@ class _ReceiptRoute(APIRoute):
             except RequestValidationError as error:
                 location = error.errors()[0]["loc"]
                 field = location[1] if len(location) == 2 and location[0] == "body" else None
-                message = _VALIDATION_MESSAGES.get(field, "Submit the reviewed expense fields as JSON.")
+                messages = _CONVERSION_VALIDATION_MESSAGES if is_conversion else _VALIDATION_MESSAGES
+                message = messages.get(field, "Submit the reviewed fields as JSON.")
                 body = ReceiptErrorResponse(
-                    detail=ReceiptError(code="invalid_confirmation", message=message)
+                    detail=ReceiptError(code="invalid_conversion" if is_conversion else "invalid_confirmation", message=message)
                 )
                 return JSONResponse(status_code=422, content=body.model_dump())
 
@@ -110,6 +176,10 @@ router = APIRouter(prefix="/api/receipts", tags=["receipts"], route_class=_Recei
 
 def get_receipt_service() -> ReceiptProcessingService:
     return _service
+
+
+def get_currency_converter() -> ReceiptCurrencyConverter:
+    return _currency_converter
 
 
 def get_expense_storage() -> ReceiptExpenseStorage:
@@ -174,6 +244,7 @@ async def _read_receipt(request: Request) -> bytes:
 async def process_receipt(
     request: Request,
     service: Annotated[ReceiptProcessingService, Depends(get_receipt_service)],
+    converter: Annotated[ReceiptCurrencyConverter, Depends(get_currency_converter)],
 ) -> ReceiptProcessingResponse:
     data = await _read_receipt(request)
     try:
@@ -183,9 +254,15 @@ async def process_receipt(
             date=receipt.date,
             amount=receipt.amount,
             currency=receipt.currency,
+            foreign_only=receipt.foreign_only,
             suggested_category=receipt.category,
             warnings=receipt.warnings,
-            review_token=_review_token(receipt.currency, receipt.amount),
+            review_token=_review_token(receipt.currency, receipt.amount, receipt.foreign_only),
+            conversion_enabled=converter.enabled,
+            supported_currencies=list(SUPPORTED_CURRENCIES),
+            date_needs_review=receipt.date is None or any(
+                warning.startswith("Ambiguous numeric transaction date") for warning in receipt.warnings
+            ),
         )
     except ReceiptImageLimitError:
         raise _error(413, "image_too_large", "The image exceeds the receipt pixel limit.") from None
@@ -195,6 +272,48 @@ async def process_receipt(
         raise _error(503, "ocr_failed", "Receipt text recognition failed. Try again or choose another image.") from None
     except Exception:
         raise _error(500, "processing_failed", "The receipt could not be processed. Try again.") from None
+
+
+@router.post(
+    "/convert",
+    response_model=ReceiptConversionResponse,
+    responses={code: {"model": ReceiptErrorResponse} for code in (404, 422, 429, 502, 503, 504)},
+)
+def convert_receipt(
+    request: ReceiptConversionRequest,
+    converter: Annotated[ReceiptCurrencyConverter, Depends(get_currency_converter)],
+) -> ReceiptConversionResponse:
+    _read_review(request.review_token)
+    try:
+        rate = converter.get_rate(request.original_currency, request.transaction_date, request.manual_rate)
+        converted = rounded_inr_amount(request.original_amount, rate.value)
+    except ConversionError as error:
+        raise _error(error.status, error.code, str(error)) from None
+
+    warnings = []
+    rate_source = "identity"
+    if request.manual_rate is not None:
+        rate_source = "manual"
+    elif request.original_currency != "INR":
+        rate_source = "reference"
+    if rate_source == "reference":
+        warnings.append("Reference rates may differ from your bank or card settlement rate.")
+        if rate.effective_date != request.transaction_date:
+            warnings.append("The rate was published before the transaction date. Review the effective date before confirming.")
+    result = ReceiptConversionResponse(
+        original_currency=request.original_currency,
+        original_amount=request.original_amount,
+        exchange_rate=rate.value,
+        transaction_date=request.transaction_date,
+        effective_date=rate.effective_date,
+        converted_amount=converted,
+        provider=rate.provider,
+        rate_source=rate_source,
+        warnings=warnings,
+    )
+    if rate_source != "identity":
+        result.conversion_token = _conversion_token(request, result)
+    return result
 
 
 @router.post(

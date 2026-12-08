@@ -163,13 +163,27 @@ def test_foreign_currency_declared_separately_requires_review():
     assert result.amount == Decimal("30.00")
     assert result.currency == "EUR"
     assert any("EUR needs review" in warning for warning in result.warnings)
-    assert extract("Currency: EUR", "TOTAL USD 30.00").amount is None
+
+
+@pytest.mark.parametrize("lines", [
+    ("Currency: EUR", "TOTAL USD 30.00"),
+    ("TOTAL USD 30.00 INR",),
+    ("TOTAL 30.00", "Subtotal USD 29.00", "Equivalent EUR 25.00"),
+    ("TOTAL USD 30.00", "TOTAL EUR 30.00"),
+    ("TOTAL XYZ 30.00",),
+    ("TOTAL 30.00 XYZ",),
+])
+def test_unresolved_currency_keeps_a_reliable_payable_number(lines):
+    result = extract(*lines)
+    assert (result.amount, result.currency) == (Decimal("30.00"), None)
+    assert any("currency is ambiguous or unrecognized" in warning for warning in result.warnings)
 
 
 @pytest.mark.parametrize(("notation", "currency"), [
     ("$54.50", "$"), ("¥54.50", "¥"), ("Rs. 54.50", "RS"),
     ("CHF54.50", "CHF"), ("54.50 €", "EUR"), ("USD 54.50", "USD"),
     ("GBP 54.50", "GBP"), ("£54.50", "GBP"), ("PKR Rs 54.50", "PKR"),
+    ("54.50 SEK", "SEK"), ("MXN 54.50", "MXN"),
 ])
 def test_explicit_and_ambiguous_currency_notation(notation, currency):
     result = extract(f"Total: {notation}")
@@ -182,9 +196,10 @@ def test_explicit_and_ambiguous_currency_notation(notation, currency):
     ("Total: CHF 54.50",),
     ("Amount payable: 54.50 CHF",),
     ("Total", "CHF", "54.50"),
+    ("Total CHF 54.50 (Equivalent EUR 36.33)",),
 ])
 def test_swiss_payable_is_selected_ahead_of_separately_labelled_equivalent(total):
-    result = extract("Alpine House", "Silver Ridge", "30.07.2007", *total, "Total equivalent: EUR 36.33")
+    result = extract("Alpine House", "Silver Ridge", "30.07.2007", *total, "Total: equivalent EUR 36.33")
     assert result.merchant is None
     assert result.date == date(2007, 7, 30)
     assert (result.amount, result.currency) == (Decimal("54.50"), "CHF")
@@ -194,10 +209,19 @@ def test_swiss_payable_is_selected_ahead_of_separately_labelled_equivalent(total
 @pytest.mark.parametrize("totals", [
     ("Total 54.50", "Equivalent EUR 36.33"),
     ("Total 54.50", "EUR 36.33"),
+    ("Amount payable 54.50 (Equivalent EUR 36.33)",),
+])
+def test_unmarked_swiss_payable_is_retained_without_using_the_equivalent(totals):
+    result = extract(*totals)
+    assert (result.amount, result.currency) == (Decimal("54.50"), None)
+    assert any("currency is ambiguous" in warning for warning in result.warnings)
+
+
+@pytest.mark.parametrize("totals", [
     ("Total CHF 54.50", "Total EUR 36.33"),
     ("Total CHF 54.50 / EUR 36.33",),
 ])
-def test_swiss_total_is_withheld_when_amount_or_currency_association_is_unclear(totals):
+def test_swiss_total_is_withheld_when_the_payable_amount_cannot_be_distinguished(totals):
     result = extract(*totals)
     assert (result.amount, result.currency) == (None, None)
     assert any("ambiguous" in warning for warning in result.warnings)
@@ -233,7 +257,7 @@ def test_explicit_payable_outweighs_bare_total_and_flags_difference():
 
 @pytest.mark.parametrize("lines", [
     ("GRAND TOTAL 150.00", "AMOUNT PAYABLE 140.00"), ("TOTAL 1,234",),
-    ("TOTAL 1.234",), ("TOTAL USD 30.00 INR",), ("TOTAL 10.00", "TOTAL sometimes"),
+    ("TOTAL 1.234",), ("TOTAL 10.00", "TOTAL sometimes"),
 ])
 def test_conflicting_or_ambiguous_amounts_are_unresolved(lines):
     result = extract(*lines)
@@ -241,7 +265,7 @@ def test_conflicting_or_ambiguous_amounts_are_unresolved(lines):
     assert any("amount is ambiguous" in warning for warning in result.warnings)
 
 
-@pytest.mark.parametrize("number", ["twelve", "NaN", "Infinity", "12,34,56", "10.00 15.00"])
+@pytest.mark.parametrize("number", ["twelve", "NaN", "Infinity", "12,34,56", "10.00 15.00", "54.50 TAX"])
 def test_invalid_amounts_are_unresolved(number):
     result = extract(f"Total: {number}")
     assert result.amount is None
@@ -269,6 +293,7 @@ def test_refund_policy_does_not_turn_a_sale_into_a_credit_receipt():
 @pytest.mark.parametrize("lines", [
     ("Phone 1234567890", "Subtotal: 128.00", "Cash tendered 500", "Change 300"),
     ("Total", "1234567890"), ("TOTAL", "Receipt No: 12345"),
+    ("Total", "Equivalent EUR 36.33"), ("Total", "VAT 10.00"),
 ])
 def test_unrelated_numbers_do_not_fill_a_missing_amount(lines):
     result = extract(*lines)
