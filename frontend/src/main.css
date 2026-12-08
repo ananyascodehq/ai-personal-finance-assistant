@@ -1,0 +1,21 @@
+:root {
+  font-family: system-ui, sans-serif;
+  color: #142b2a;
+  background: #f2f6f4;
+}
+
+body {
+  margin: 0;
+}
+
+.receipt-page {
+  max-width: 66rem;
+  margin: auto;
+  padding: clamp(1rem, 4vw, 3rem);
+}
+
+.receipt-page h1 {
+  margin: 0 0 1.25rem;
+  font-size: clamp(1.75rem, 4vw, 2.4rem);
+  letter-spacing: -0.04em;
+}

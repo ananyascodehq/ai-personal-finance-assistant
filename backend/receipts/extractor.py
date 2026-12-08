@@ -42,26 +42,41 @@ _CURRENCY = (
 )
 _CURRENCY_TAG = re.compile(rf"\(({_CURRENCY})\)", _FLAGS)
 _CURRENCY_LABEL = re.compile(rf"^(?:transaction\s+)?currency\s*[:=]?\s*({_CURRENCY})$", _FLAGS)
+_CURRENCY_TOKEN = re.compile(rf"(?<![^\W\d_]){_CURRENCY}(?![^\W\d_])", _FLAGS)
+_EQUIVALENT = re.compile(
+    r"^(?:total\s+)?(?:approx(?:imately)?\.?|equivalent(?:\s+amount)?|converted\s+(?:amount|total))\b", _FLAGS,
+)
 _MONEY = re.compile(
-    rf"(?P<sign>[+\-−])?\s*(?P<prefix>{_CURRENCY})?\s*(?P<symbol>[₹$€£¥])?\s*"
+    rf"(?P<sign>[+\-−])?\s*(?P<prefix>{_CURRENCY})?\s*(?P<symbol>Rs\.?|[₹$€£¥])?\s*"
     rf"(?P<inner_sign>[+\-−])?\s*(?P<number>[0-9]+(?:[., ][0-9]+)*|\.\d+|nan|inf(?:inity)?)"
     rf"\s*(?P<suffix>{_CURRENCY})?", _FLAGS,
 )
-_CURRENCY_NAMES = {"₹": "INR", "RS": "INR", "€": "EUR", "£": "GBP"}
-_DOLLARS = {"USD", "CAD", "AUD", "SGD", "NZD", "HKD"}
+_CURRENCY_NAMES = {"₹": "INR", "€": "EUR", "£": "GBP"}
+AMBIGUOUS_CURRENCIES = {
+    "$": {"USD", "CAD", "AUD", "SGD", "NZD", "HKD"},
+    "¥": {"CNY", "JPY"},
+    "RS": {"INR", "NPR", "PKR", "LKR"},
+}
 
 _MERCHANT_LABEL = re.compile(r"^(?:merchant|store|seller|sold by)\s*:\s*(.*)$", _FLAGS)
 _HEADER_NOISE = re.compile(
     r"^(?:(?:tax\s+)?(?:receipt|invoice|bill)\b|sales receipt\b|cash memo\b|"
     r"(?:order|transaction|reference|ref|terminal|register|table|counter|tax id|gstin|gst|vat|tin|"
-    r"phone|tel|mobile|contact|email|address|payment|cash|card|upi|paid|visa|mastercard|amex|"
+    r"phone|tel|telephone|mobile|fax|contact|e-?mail|website|address|"
+    r"payment|cash|card|upi|paid|visa|mastercard|amex|"
     r"thanks|thank you|welcome|customer|item|description|qty|quantity|price|rate)\b|"
     r"(?:https?://|www\.|p\.\s*o\.\s*box\b|opp\.?\s|near\s))", _FLAGS,
 )
+_BRANCH_DETAIL = re.compile(r"^(?:branch|outlet|location)\s*(?:[:#-]|\d)", _FLAGS)
 _ADDRESS = re.compile(
     r"\b(?:street|road|avenue|lane|boulevard|highway|rd|st|ave|floor)\.?$|"
+    r"^\d+[A-Z]?\s+.+\b(?:street|road|avenue|lane|boulevard|highway|rd|st|ave)\b|"
     r"\b(?:zip|pin(?:code)?|postal code|suite|floor)\s*[:#]?\s*\d|\b\d{5,6}$", _FLAGS,
 )
+_LEGAL_SUFFIX = re.compile(
+    r"(?:private\s+limited|(?:pvt\.?\s+)?ltd\.?|limited|inc\.?|llc|llp|gmbh|plc)", _FLAGS,
+)
+_NAME_CONTINUES = re.compile(r"(?:\s+and|&)\s*$", _FLAGS)
 _INLINE_ITEM_PRICE = re.compile(r"\s\d[\d,.]*[.,]\d{2}(?:\s*[₹$€£¥])?$")
 _REFUND = re.compile(
     r"^(?:(?:tax\s+)?(?:credit note|refund receipt|return receipt)\b|"
@@ -92,20 +107,28 @@ def extract_receipt(ocr: OCRResult, *, day_first: bool = True) -> ExtractedRecei
 
 
 def _extract_merchant(lines: tuple[OCRLine, ...]) -> tuple[str | None, str | None]:
-    candidates = {}
-    labelled = {}
+    candidates = []
+    labelled = []
+    consumed = -1
     for index, line in enumerate(lines[:10]):
+        if index == consumed:
+            continue
         text = line.text
         if _DATE.search(text) or _date_label_only(text) or _FINAL_AMOUNT.match(text):
             break
         label = _MERCHANT_LABEL.match(text)
+        name_index = index
         if label:
             text = label[1].strip()
             if not text and index + 1 < len(lines):
-                text = lines[index + 1].text
+                following = lines[index + 1].text
+                if _MERCHANT_LABEL.match(following):
+                    continue
+                text = following
+                name_index = index + 1
             if _DATE.search(text) or _DATE_LABEL.match(text) or _FINAL_AMOUNT.match(text):
                 continue
-        if _HEADER_NOISE.match(text) or _ADDRESS.search(text) or "@" in text:
+        if _HEADER_NOISE.match(text) or _BRANCH_DETAIL.match(text) or _ADDRESS.search(text) or "@" in text:
             continue
         if _INLINE_ITEM_PRICE.search(text) or _MONEY.fullmatch(text):
             break
@@ -113,10 +136,20 @@ def _extract_merchant(lines: tuple[OCRLine, ...]) -> tuple[str | None, str | Non
             continue
         if not label and _amounts_below_or_to_right(lines, index):
             break
-        found = labelled if label else candidates
-        found.setdefault(" ".join(text.casefold().split()), text)
+        previous = labelled if labelled and labelled[-1][0] == index - 1 else candidates
+        if not label and previous and previous[-1][0] == index - 1:
+            _, name = previous[-1]
+            if _LEGAL_SUFFIX.fullmatch(text) or _NAME_CONTINUES.search(name):
+                previous[-1] = (index, f"{name} {text}")
+                continue
+        if not _LEGAL_SUFFIX.fullmatch(text):
+            (labelled if label else candidates).append((name_index, text))
+            if name_index != index:
+                consumed = name_index
 
-    choices = labelled or candidates
+    choices = {}
+    for _, text in labelled or candidates:
+        choices.setdefault(" ".join(text.casefold().split()), text)
     if not choices:
         return None, "Merchant name is missing or could not be identified in the receipt header."
     if len(choices) > 1:
@@ -237,6 +270,13 @@ def _normalized_currency(token: str) -> str:
     return _CURRENCY_NAMES.get(token, token)
 
 
+def _resolve_currency_symbols(currencies: set[str]) -> set[str]:
+    return {
+        currency for currency in currencies
+        if not (currencies & AMBIGUOUS_CURRENCIES.get(currency, set()))
+    }
+
+
 def _parse_money(text: str) -> tuple[Decimal | None, str | None, str | None]:
     text = _CURRENCY_TAG.sub(r"\1", " ".join(text.split()))
     parenthesized = text.startswith("(") and text.endswith(")")
@@ -253,10 +293,7 @@ def _parse_money(text: str) -> tuple[Decimal | None, str | None, str | None]:
         for token in (match["prefix"], match["symbol"], match["suffix"])
         if token
     }
-    if "$" in currencies and currencies & _DOLLARS:
-        currencies.remove("$")
-    if "¥" in currencies and currencies & {"CNY", "JPY"}:
-        currencies.remove("¥")
+    currencies = _resolve_currency_symbols(currencies)
     if len(currencies) > 1:
         return None, None, "ambiguous"
     currency = next(iter(currencies), None)
@@ -317,7 +354,7 @@ def _amounts_below_or_to_right(lines: tuple[OCRLine, ...], index: int) -> list[s
 def _looks_like_amount(text: str) -> bool:
     # Long standalone digit sequences can be receipt or phone numbers.
     cleaned = " ".join(text.strip("()-− ").split())
-    return bool(_MONEY.fullmatch(cleaned) and not re.fullmatch(r"[0-9]{9,}", cleaned))
+    return bool(_MONEY.fullmatch(cleaned) and not (_DATE.fullmatch(cleaned) or re.fullmatch(r"[0-9]{9,}", cleaned)))
 
 
 def _extract_amount(lines: tuple[OCRLine, ...]) -> tuple[Decimal | None, str | None, list[str]]:
@@ -325,16 +362,23 @@ def _extract_amount(lines: tuple[OCRLine, ...]) -> tuple[Decimal | None, str | N
         return None, None, ["Refund or credit receipts require review and cannot be treated as positive expenses."]
     candidates = []
     for index, line in enumerate(lines):
+        if _EQUIVALENT.match(line.text):
+            continue
         match = _FINAL_AMOUNT.match(line.text)
         if not match or _OTHER_TOTAL.match(match["value"]):
             continue
         rank = 1 if match["label"].casefold() == "total" else 2
-        value = match["value"]
+        value = re.sub(r"^in\s+", "", match["value"], flags=_FLAGS)
         currency_tag = _CURRENCY_TAG.fullmatch(value)
         currency_label = currency_tag[1] if currency_tag else value
         currency_label = currency_label if re.fullmatch(_CURRENCY, currency_label, _FLAGS) else None
         if not value or currency_label:
             values = _amounts_below_or_to_right(lines, index)
+            if not value and not values and index + 1 < len(lines):
+                next_text = lines[index + 1].text
+                if re.fullmatch(_CURRENCY, next_text, _FLAGS):
+                    currency_label = next_text
+                    values = _amounts_below_or_to_right(lines, index + 1)
             if currency_label:
                 values = [f"{currency_label} {number}" for number in values]
         else:
@@ -350,8 +394,21 @@ def _extract_amount(lines: tuple[OCRLine, ...]) -> tuple[Decimal | None, str | N
     currencies.update(
         _normalized_currency(label[1]) for line in lines if (label := _CURRENCY_LABEL.match(line.text))
     )
+    currencies = _resolve_currency_symbols(currencies)
+    # Currency elsewhere on the receipt can disqualify an unmarked total.
+    # Only a payable line or an explicit currency declaration can assign its currency.
+    currency_evidence = {
+        _normalized_currency(token[0])
+        for line in lines
+        if any(char.isdigit() for char in line.text) or re.fullmatch(_CURRENCY, line.text, _FLAGS)
+        for token in _CURRENCY_TOKEN.finditer(line.text)
+    }
+    currency_evidence = _resolve_currency_symbols(currency_evidence | currencies)
     issues = {issue for _, _, issue in preferred if issue}
-    if len(amounts) > 1 or len(currencies) > 1 or "ambiguous" in issues or (amounts and issues):
+    if (
+        len(amounts) > 1 or len(currencies) > 1 or "ambiguous" in issues
+        or (amounts and issues) or ("invalid" in issues and len(currency_evidence) > 1)
+    ):
         return None, None, ["Final payable amount is ambiguous. Review competing values, separators, or currencies."]
     currency = next(iter(currencies), None)
     if not amounts:
@@ -360,12 +417,20 @@ def _extract_amount(lines: tuple[OCRLine, ...]) -> tuple[Decimal | None, str | N
         return None, currency, ["Final payable amount is invalid or uses an unsupported numeric format."]
 
     amount = next(iter(amounts))
+    equivalents = any(_EQUIVALENT.match(line.text) for line in lines)
+    if currency is None and (currency_evidence or equivalents):
+        return None, None, ["Final payable currency is ambiguous. Verify the original total and enter an INR amount."]
+
     warnings = []
-    if currency and currency != "INR":
-        warnings.append(f"Currency {currency} needs review before using the amount as an INR expense.")
+    if currency in AMBIGUOUS_CURRENCIES:
+        warnings.append(f"The currency notation {currency} is ambiguous. Verify the original currency.")
+    elif currency and currency != "INR":
+        warnings.append(f"Currency {currency} needs review. The original amount cannot be saved directly as INR.")
+    if equivalents or currency_evidence - currencies:
+        warnings.append("The receipt shows another currency or equivalent. Verify the final payable amount.")
     if any(
         rank < highest and value is not None
-        and (value != amount or (other_currency and other_currency != (currency or "INR")))
+        and (value != amount or (other_currency and other_currency != currency))
         for rank, value, other_currency, _ in candidates
     ):
         warnings.append("A less specific total differs from the final-payment label. Review the amount and currency.")

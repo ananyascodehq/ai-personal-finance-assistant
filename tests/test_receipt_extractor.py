@@ -53,6 +53,12 @@ def test_explicit_split_merchant_resolves_header_with_multiple_names():
     assert result.merchant == "Nook & Needle"
 
 
+def test_missing_split_merchant_stops_at_the_date():
+    result = extract("Merchant:", "30.07.2007", "COFFEE", "Total CHF 54.50")
+    assert result.merchant is None
+    assert any("Merchant name is missing" in warning for warning in result.warnings)
+
+
 def test_ambiguous_merchant_is_left_missing():
     result = extract("Nook & Needle", "Cedar Trading Company", "Date: 2026-12-05", "Total 75")
     assert result.merchant is None
@@ -62,6 +68,17 @@ def test_ambiguous_merchant_is_left_missing():
 
 def test_item_name_with_separate_price_is_not_a_merchant():
     assert extract("Receipt", "Coffee", "15.00", "Total 15.00").merchant is None
+
+
+@pytest.mark.parametrize(("header", "merchant"), [
+    (("Nook &", "Needle", "Private Limited"), "Nook & Needle Private Limited"),
+    (("Seller:", "Nook & Needle", "LLC"), "Nook & Needle LLC"),
+    (("Nook & Needle", "50 Hill Street, Cedar Grove", "Tel: 9876543210",
+      "Website: example.test", "Fax: 1234567890"), "Nook & Needle"),
+    (("Nook & Needle", "Branch: Cedar Grove", "Outlet #42"), "Nook & Needle"),
+])
+def test_merchant_continuations_and_header_metadata(header, merchant):
+    assert extract(*header, "Date: 2026-12-05", "Total 75").merchant == merchant
 
 
 @pytest.mark.parametrize("text", [
@@ -124,7 +141,7 @@ def test_same_line_final_payment_labels(label):
 @pytest.mark.parametrize("text, expected, currency", [
     ("1,234.50", "1234.50", None), ("12,34,567.8500", "1234567.8500", None),
     ("1,234,567", "1234567", None), ("1.234,50 EUR", "1234.50", "EUR"),
-    ("₹1\u202f234.50", "1234.50", "INR"), ("Rs. 20.45", "20.45", "INR"),
+    ("₹1\u202f234.50", "1234.50", "INR"), ("INR Rs. 20.45", "20.45", "INR"),
     ("(INR) 1234.567", "1234.567", "INR"), ("CAD $15.25", "15.25", "CAD"),
 ])
 def test_amount_formats_and_exact_precision(text, expected, currency):
@@ -147,6 +164,43 @@ def test_foreign_currency_declared_separately_requires_review():
     assert result.currency == "EUR"
     assert any("EUR needs review" in warning for warning in result.warnings)
     assert extract("Currency: EUR", "TOTAL USD 30.00").amount is None
+
+
+@pytest.mark.parametrize(("notation", "currency"), [
+    ("$54.50", "$"), ("¥54.50", "¥"), ("Rs. 54.50", "RS"),
+    ("CHF54.50", "CHF"), ("54.50 €", "EUR"), ("USD 54.50", "USD"),
+    ("GBP 54.50", "GBP"), ("£54.50", "GBP"), ("PKR Rs 54.50", "PKR"),
+])
+def test_explicit_and_ambiguous_currency_notation(notation, currency):
+    result = extract(f"Total: {notation}")
+    assert (result.amount, result.currency) == (Decimal("54.50"), currency)
+    expected_warning = "ambiguous" if currency in {"$", "¥", "RS"} else "cannot be saved directly as INR"
+    assert any(expected_warning in warning for warning in result.warnings)
+
+
+@pytest.mark.parametrize("total", [
+    ("Total: CHF 54.50",),
+    ("Amount payable: 54.50 CHF",),
+    ("Total", "CHF", "54.50"),
+])
+def test_swiss_payable_is_selected_ahead_of_separately_labelled_equivalent(total):
+    result = extract("Alpine House", "Silver Ridge", "30.07.2007", *total, "Total equivalent: EUR 36.33")
+    assert result.merchant is None
+    assert result.date == date(2007, 7, 30)
+    assert (result.amount, result.currency) == (Decimal("54.50"), "CHF")
+    assert any("equivalent" in warning for warning in result.warnings)
+
+
+@pytest.mark.parametrize("totals", [
+    ("Total 54.50", "Equivalent EUR 36.33"),
+    ("Total 54.50", "EUR 36.33"),
+    ("Total CHF 54.50", "Total EUR 36.33"),
+    ("Total CHF 54.50 / EUR 36.33",),
+])
+def test_swiss_total_is_withheld_when_amount_or_currency_association_is_unclear(totals):
+    result = extract(*totals)
+    assert (result.amount, result.currency) == (None, None)
+    assert any("ambiguous" in warning for warning in result.warnings)
 
 
 def test_spatial_amount_can_precede_label_in_ocr_order():

@@ -13,7 +13,7 @@ class ExtractedReceipt(BaseModel):
     merchant: str | None = None
     date: Date | None = None
     amount: Annotated[Decimal, Field(gt=0, allow_inf_nan=False)] | None = None
-    currency: str | None = None  # Only when explicitly recognized on the receipt.
+    currency: str | None = None  # Recognized code or unresolved notation attached to the amount.
     category: str | None = None
     warnings: list[str] = Field(default_factory=list)
     raw_text: str = ""
