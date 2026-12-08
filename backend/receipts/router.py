@@ -257,6 +257,7 @@ async def process_receipt(
             foreign_only=receipt.foreign_only,
             suggested_category=receipt.category,
             warnings=receipt.warnings,
+            financial_verification=receipt.financial_verification,
             review_token=_review_token(receipt.currency, receipt.amount, receipt.foreign_only),
             conversion_enabled=converter.enabled,
             supported_currencies=list(SUPPORTED_CURRENCIES),

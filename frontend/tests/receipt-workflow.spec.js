@@ -1,5 +1,7 @@
 import { expect, test } from "@playwright/test";
+import { execFileSync } from "node:child_process";
 import { readFile } from "node:fs/promises";
+import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const grocery = fileURLToPath(new URL("../../data/test_receipts/grocery.png", import.meta.url));
@@ -462,4 +464,101 @@ test("keeps an unsupported OCR currency and original amount visible for manual r
   await expect(page.getByLabel("Amount (INR)")).toHaveValue("");
   await expect(page.getByText(/Reference conversion for SEK is unavailable/)).toBeVisible();
   expect(requests).toEqual([]);
+});
+
+test.describe("financial consistency verification", () => {
+  const root = fileURLToPath(new URL("../../", import.meta.url));
+  let fixtures;
+
+  test.beforeAll(() => {
+    const python = resolve(root, process.platform === "win32" ? "venv/Scripts/python.exe" : "venv/bin/python");
+    fixtures = execFileSync(python, ["-m", "tests.receipt_financial_fixtures"], { cwd: root, encoding: "utf8" }).trim();
+  });
+
+  async function reviewFixture(page, name) {
+    await page.goto("/");
+    await page.getByLabel("Receipt image").setInputFiles(resolve(root, fixtures, `${name}.png`));
+    await page.getByRole("button", { name: "Process Receipt" }).click();
+    return page.getByRole("region", { name: "Financial consistency verification" });
+  }
+
+  test("shows the consistent breakdown and calculated amount for an INR receipt", async ({ page }) => {
+    const verification = await reviewFixture(page, "consistent");
+    await expect(verification.getByText("Consistent", { exact: true })).toBeVisible();
+    await expect(verification.getByText("Subtotal", { exact: true })).toBeVisible();
+    await expect(verification.getByText("GST", { exact: true })).toBeVisible();
+    await expect(verification.getByText("Total discount", { exact: true })).toBeVisible();
+    await expect(verification.getByText("Calculated payable amount", { exact: true })).toBeVisible();
+    await expect(verification.getByText("INR 113.00", { exact: true })).toHaveCount(2);
+    const amount = page.getByLabel("Amount (INR)");
+    const edited = verification.getByText(/original amount or currency edited/i);
+    await expect(amount).toHaveValue("113.00");
+    await expect(edited).toHaveCount(0);
+    await amount.fill("00113.0000");
+    await expect(edited).toHaveCount(0);
+    await amount.fill("113.000000000000000001");
+    await expect(edited).toBeVisible();
+    await amount.fill("113.0");
+    await expect(edited).toHaveCount(0);
+  });
+
+  test("shows a mismatch and permits saving a reviewed INR amount", async ({ page }, testInfo) => {
+    const csvPath = testInfo.config.metadata.expenseCsvPath;
+    const prior = await readFile(csvPath, "utf8").catch((error) => {
+      if (error.code === "ENOENT") return "";
+      throw error;
+    });
+    const verification = await reviewFixture(page, "mismatch");
+    await expect(verification.getByText("Mismatch", { exact: true })).toBeVisible();
+    await expect(verification.getByText("INR -3.00", { exact: true })).toBeVisible();
+    await expect(verification).toContainText("Review the receipt before saving");
+    await expect(page.getByLabel("Amount (INR)")).toHaveValue("110.00");
+    await page.getByLabel("Merchant name").fill("Cedar Market Reviewed");
+    await page.getByLabel("Category").fill("Food");
+    const inr = page.getByLabel("I confirm the amount is in INR");
+    await inr.check();
+    await page.getByLabel("Amount (INR)").fill("112.50");
+    await expect(inr).not.toBeChecked();
+    await expect(verification).toContainText("This result describes the original OCR extraction");
+    await expect(verification.getByText("INR -3.00", { exact: true })).toBeVisible();
+    await inr.check();
+    await page.getByRole("button", { name: "Confirm & Add Expense" }).click();
+    await expect(page.getByRole("heading", { name: "Expense added" })).toBeVisible();
+    expect(await readFile(csvPath, "utf8")).toBe(
+      (prior || "Date,Category,Amount,Description\r\n") + "2026-12-05,Food,112.50,Cedar Market Reviewed\r\n",
+    );
+  });
+
+  test("shows the reason for an inconclusive check without inventing totals", async ({ page }) => {
+    const verification = await reviewFixture(page, "inconclusive");
+    await expect(verification.getByText("Inconclusive", { exact: true })).toBeVisible();
+    await expect(verification).toContainText("whether the subtotal includes tax");
+    await expect(verification.getByText("Calculated payable amount", { exact: true })).toHaveCount(0);
+    await expect(verification.getByText("Tolerance", { exact: true })).toHaveCount(0);
+    await expect(verification.getByText("INR 113.00", { exact: true })).toBeVisible();
+  });
+
+  test("keeps CHF verification separate from INR conversion and marks edits to original values", async ({ page }) => {
+    const verification = await reviewFixture(page, "foreign");
+    await expect(verification.getByText("Consistent", { exact: true })).toBeVisible();
+    await expect(verification).toContainText("Original OCR currency CHF");
+    await expect(verification.getByText("CHF 54.50", { exact: true })).toHaveCount(2);
+    await expect(page.getByText("Simulated Frankfurter v2", { exact: true })).toBeVisible();
+    const inrAmount = page.getByLabel("Amount (INR)");
+    await expect(inrAmount).toHaveValue("1823.35");
+    await expect(verification.getByText(/original amount or currency edited/i)).toHaveCount(0);
+    await inrAmount.fill("1820.00");
+    await expect(verification.getByText(/original amount or currency edited/i)).toHaveCount(0);
+
+    const original = page.getByLabel("Original receipt amount");
+    await original.fill("00054.5000");
+    await expect(verification.getByText(/original amount or currency edited/i)).toHaveCount(0);
+    await original.fill("54.51");
+    await expect(verification).toContainText("This result describes the original OCR extraction");
+    await original.fill("54.50");
+    await expect(verification.getByText(/original amount or currency edited/i)).toHaveCount(0);
+    await page.getByLabel("Original currency").selectOption("EUR");
+    await expect(verification).toContainText("This result describes the original OCR extraction");
+    await expect(verification.getByText("CHF 54.50", { exact: true })).toHaveCount(2);
+  });
 });

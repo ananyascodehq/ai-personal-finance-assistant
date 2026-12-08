@@ -10,6 +10,7 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_serializer, field_validator
 
 from .currency import validate_expense_amount
+from .schemas import FinancialVerification
 
 _ISO_DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 _PLAIN_AMOUNT = re.compile(r"[0-9]+(?:\.[0-9]+)?")
@@ -45,6 +46,7 @@ class ReceiptProcessingResponse(BaseModel):
     conversion_enabled: bool
     supported_currencies: list[str]
     date_needs_review: bool
+    financial_verification: FinancialVerification | None = None
 
     @field_serializer("amount", when_used="json")
     def serialize_amount(self, amount: Decimal | None) -> str | None:

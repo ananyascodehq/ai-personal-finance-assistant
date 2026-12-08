@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, useState } from "react";
+import { FinancialVerification } from "./FinancialVerification.jsx";
 import { confirmExpense, convertReceipt, processImage } from "./receiptApi.js";
 import "./receipt.css";
 
@@ -9,6 +10,15 @@ const AMBIGUOUS_CURRENCIES = ["$", "¥", "RS"];
 
 function isPositiveDecimal(value) {
   return /^[0-9]+(?:\.[0-9]+)?$/.test(value) && /[1-9]/.test(value);
+}
+
+function amountForComparison(amount) {
+  const text = amount.trim();
+  if (!/^(?:\d+(?:\.\d*)?|\.\d+)$/.test(text)) return text;
+  const [integer, fraction = ""] = text.split(".");
+  const whole = integer.replace(/^0+/, "") || "0";
+  const decimals = fraction.replace(/0+$/, "");
+  return decimals ? `${whole}.${decimals}` : whole;
 }
 
 function validateImage(file) {
@@ -45,6 +55,7 @@ function ReceiptReview({ extracted, saving, error, onConfirm, apiBaseUrl }) {
   const currencies = extracted.supported_currencies ?? [];
   const ambiguousCurrency = AMBIGUOUS_CURRENCIES.includes(extracted.currency);
   const unresolvedCurrency = !extracted.currency || ambiguousCurrency;
+  const extractedOriginalCurrency = unresolvedCurrency ? "" : extracted.currency;
   const canReuseOriginalAsInr = !extracted.foreign_only
     && (!extracted.currency || ["INR", "RS"].includes(extracted.currency));
   const foreignCurrency = !unresolvedCurrency && extracted.currency !== "INR";
@@ -59,7 +70,7 @@ function ReceiptReview({ extracted, saving, error, onConfirm, apiBaseUrl }) {
   const [amountEdited, setAmountEdited] = useState(false);
   const [validation, setValidation] = useState("");
   const [showConversion, setShowConversion] = useState(extracted.currency !== "INR");
-  const [originalCurrency, setOriginalCurrency] = useState(unresolvedCurrency ? "" : extracted.currency);
+  const [originalCurrency, setOriginalCurrency] = useState(extractedOriginalCurrency);
   const [originalAmount, setOriginalAmount] = useState(extracted.amount ?? "");
   const [dateReviewed, setDateReviewed] = useState(!extracted.date_needs_review);
   const [manualRate, setManualRate] = useState("");
@@ -76,6 +87,12 @@ function ReceiptReview({ extracted, saving, error, onConfirm, apiBaseUrl }) {
     && /^\d{4}-\d{2}-\d{2}$/.test(draft.date) && sourceAmountValid);
   const amount = conversion?.converted_amount ?? draft.amount;
   const earlierRate = conversion?.effective_date && conversion.effective_date !== draft.date;
+  const originalNumericAmount = amountForComparison(extracted.amount ?? "");
+  const originalEdited = amountEdited && (
+    originalCurrency !== extractedOriginalCurrency
+    || amountForComparison(sourceAmount) !== originalNumericAmount
+    || (extractedOriginalCurrency === "INR" && amountForComparison(draft.amount) !== originalNumericAmount)
+  );
 
   useEffect(() => heading.current.focus(), []);
 
@@ -219,6 +236,7 @@ function ReceiptReview({ extracted, saving, error, onConfirm, apiBaseUrl }) {
           {extracted.warnings.map((warning, index) => <li key={index}>{warning}</li>)}
         </ul>
       )}
+      <FinancialVerification result={extracted.financial_verification} originalEdited={originalEdited} />
       <form onSubmit={submit} noValidate aria-busy={saving || converting}>
         <fieldset disabled={saving}>
           <div className="receipt-fields">

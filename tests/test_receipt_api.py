@@ -20,6 +20,7 @@ from backend.receipts.ocr_engine import OCRLine, OCRResult, ReceiptOCRError
 from backend.receipts.router import _review_token, get_currency_converter, get_expense_storage, get_receipt_service
 from backend.receipts.service import ReceiptProcessingService
 from backend.receipts.storage import ReceiptExpenseStorage
+from tests.receipt_financial_fixtures import FINANCIAL_RECEIPTS
 
 FIXTURES = Path(__file__).resolve().parents[1] / "data" / "test_receipts"
 HEADER = ["Date", "Category", "Amount", "Description"]
@@ -287,6 +288,9 @@ def test_process_validates_actual_format_and_does_not_save(client, recognizer, m
     assert result.status_code == 200
     receipt = result.json()
     assert receipt.pop("review_token")
+    verification = receipt.pop("financial_verification")
+    assert verification["status"] == "inconclusive"
+    assert verification["payable_amount"] == "950.00"
     assert receipt == {
         "merchant": "Alder Kite Market",
         "date": "2026-12-05",
@@ -302,6 +306,66 @@ def test_process_validates_actual_format_and_does_not_save(client, recognizer, m
     recognizer.recognize.assert_called_once()
     storage_dependency.assert_not_called()
     assert not expense_path.parent.exists()
+
+
+@pytest.mark.parametrize("status", FINANCIAL_RECEIPTS)
+def test_process_returns_financial_verification_without_rates_or_storage(client, recognizer, reference_provider, status):
+    http, path = client
+    recognizer.recognize.return_value = OCRResult(tuple(OCRLine(line) for line in FINANCIAL_RECEIPTS[status]))
+    response = upload(http, (FIXTURES / "grocery.png").read_bytes())
+    assert response.status_code == 200
+    receipt = response.json()
+    result = receipt["financial_verification"]
+    assert result["status"] == status
+    assert result["currency"] == "INR"
+    assert result["payable_amount"] == receipt["amount"] == ("110.00" if status == "mismatch" else "113.00")
+    assert result["expected_amount"] == (None if status == "inconclusive" else "113.00")
+    assert result["difference"] == {"consistent": "0.00", "mismatch": "-3.00", "inconclusive": None}[status]
+    assert result["components"][0] == {"kind": "subtotal", "label": "Subtotal", "amount": "100.00", "currency": "INR"}
+    assert "raw_text" not in receipt
+    recognizer.recognize.assert_called_once()
+    reference_provider.assert_not_called()
+    assert not path.exists()
+
+    if status == "mismatch":
+        reviewed = {**REVIEWED, "review_token": receipt["review_token"], "amount": receipt["amount"], "amount_source": "ocr"}
+        denied = http.post("/api/receipts/confirm", json={**reviewed, "inr_confirmed": False})
+        assert denied.status_code == 422
+        assert not path.exists()
+        confirmed = http.post("/api/receipts/confirm", json=reviewed)
+        assert confirmed.status_code == 201
+        assert rows(path) == [HEADER, ["2026-12-05", "Food", "110.00", REVIEWED["merchant"]]]
+
+
+def test_unexpected_financial_verification_failure_is_logged_without_breaking_processing(
+    client, recognizer, monkeypatch, caplog,
+):
+    from backend.receipts import service
+
+    http, path = client
+    sensitive = ("SYNTHETIC RAW OCR CUSTOMER", "private.person@example.test", "INR 4271.83")
+
+    def raise_verifier_error(*args):
+        try:
+            raise ValueError(sensitive[0])
+        except ValueError as cause:
+            raise RuntimeError(" ".join(sensitive[1:])) from cause
+
+    fail = Mock(side_effect=raise_verifier_error)
+    monkeypatch.setattr(service, "verify_financial_consistency", fail)
+    response = upload(http, (FIXTURES / "grocery.png").read_bytes())
+    assert response.status_code == 200
+    receipt = response.json()
+    assert receipt["amount"] == "950.00"
+    assert receipt["financial_verification"]["status"] == "inconclusive"
+    assert all(value not in response.text and value not in caplog.text for value in sensitive)
+    records = [record for record in caplog.records if record.name == service.__name__]
+    assert [record.getMessage() for record in records] == ["Receipt financial verification failed."]
+    assert records[0].exc_info is None
+    assert records[0].stack_info is None
+    fail.assert_called_once()
+    recognizer.recognize.assert_called_once()
+    assert not path.exists()
 
 
 def test_incomplete_processing_returns_editable_missing_values(client, recognizer):

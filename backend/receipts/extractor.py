@@ -34,13 +34,21 @@ _FINAL_AMOUNT = re.compile(
     r"net payable|balance payable|total paid|total)\b\s*[:=]?\s*(?P<value>.*)$", _FLAGS,
 )
 _OTHER_TOTAL = re.compile(
-    r"^(?:tax|gst|vat|discount|sav(?:ed|ings?)|items?|qty|quantity|cash|change|"
+    r"^(?:tax(?:es)?|sales tax|[csi]?gst|vat|discounts?|fees?|charges?|(?:service|delivery) (?:charge|fee)|"
+    r"rounding|round[ -]*off|sav(?:ed|ings?)|items?|qty|quantity|cash|change|"
     r"tendered|before|excluding|excl|points)\b", _FLAGS,
 )
-_CURRENCY = (
-    r"(?:INR|USD|EUR|GBP|JPY|CAD|AUD|AED|SGD|NZD|CHF|CNY|HKD|ZAR|BDT|NPR|PKR|LKR|"
-    r"BRL|CZK|DKK|HUF|IDR|KRW|MXN|MYR|NOK|PHP|PLN|QAR|SAR|SEK|THB|TRY|TWD|VND|Rs\.?|[₹$€£¥])"
-)
+# ISO 4217 minor units for the codes recognized by receipt extraction.
+CURRENCY_MINOR_UNITS = {
+    **dict.fromkeys(("JPY", "KRW", "VND"), 0),
+    **dict.fromkeys((
+        "INR", "USD", "EUR", "GBP", "CAD", "AUD", "AED", "SGD", "NZD", "CHF", "CNY", "HKD",
+        "ZAR", "BDT", "NPR", "PKR", "LKR", "BRL", "CZK", "DKK", "HUF", "IDR", "MXN", "MYR",
+        "NOK", "PHP", "PLN", "QAR", "SAR", "SEK", "THB", "TRY", "TWD",
+    ), 2),
+    **dict.fromkeys(("BHD", "IQD", "JOD", "KWD", "LYD", "OMR", "TND"), 3),
+}
+_CURRENCY = rf"(?:{'|'.join(CURRENCY_MINOR_UNITS)}|Rs\.?|[₹$€£¥])"
 _MONEY_CURRENCY = rf"(?:{_CURRENCY}|(?-i:[A-Z]{{3}}))"
 _CURRENCY_TAG = re.compile(rf"\(({_MONEY_CURRENCY})\)", _FLAGS)
 _CURRENCY_LABEL = re.compile(rf"^(?:transaction\s+)?currency\s*[:=]?\s*({_MONEY_CURRENCY})$", _FLAGS)
@@ -87,14 +95,19 @@ _REFUND = re.compile(
 )
 
 
-def extract_receipt(ocr: OCRResult, *, day_first: bool = True) -> ExtractedReceipt:
-    """Extract partial fields. Day-first resolves dates with two valid orderings."""
+def receipt_lines(ocr: OCRResult) -> tuple[OCRLine, ...]:
+    """Normalize OCR lines while retaining boxes that still describe one line."""
     lines = []
     for line in ocr.lines:
         parts = line.text.splitlines()
         box = line.box if len(parts) == 1 else None
         lines.extend(OCRLine(part.strip(), box, line.score) for part in parts if part.strip())
-    lines = tuple(lines)
+    return tuple(lines)
+
+
+def extract_receipt(ocr: OCRResult, *, day_first: bool = True) -> ExtractedReceipt:
+    """Extract partial fields. Day-first resolves dates with two valid orderings."""
+    lines = receipt_lines(ocr)
     merchant, merchant_warning = _extract_merchant(lines)
     transaction_date, date_warning = _extract_date(lines, day_first)
     amount, currency, foreign_only, amount_warnings = _extract_amount(lines)
@@ -288,7 +301,9 @@ def is_foreign_currency(currency: str | None) -> bool:
     )
 
 
-def _parse_money(text: str) -> tuple[Decimal | None, set[str], str | None]:
+def parse_money(
+    text: str, *, allow_nonpositive: bool = False, require_sign: bool = False,
+) -> tuple[Decimal | None, set[str], str | None]:
     text = _CURRENCY_TAG.sub(r"\1", " ".join(text.split()))
     parenthesized = text.startswith("(") and text.endswith(")")
     if parenthesized:
@@ -312,7 +327,12 @@ def _parse_money(text: str) -> tuple[Decimal | None, set[str], str | None]:
         return None, currencies, str(error)
     if not amount.is_finite():
         return None, currencies, "invalid"
-    if parenthesized or (match["sign"] or match["inner_sign"]) in {"-", "−"} or amount <= 0:
+    sign = match["sign"] or match["inner_sign"]
+    if require_sign and (not (parenthesized or sign) or (parenthesized and sign == "+")):
+        return None, currencies, "missing-sign"
+    if parenthesized or sign in {"-", "−"}:
+        amount = amount.copy_negate()
+    if amount <= 0 and not allow_nonpositive:
         return None, currencies, "non-positive"
     return amount, currencies, None
 
@@ -330,13 +350,13 @@ def _box_geometry(line: OCRLine) -> tuple[float, float, float, float, float] | N
     return width, height, center_x, center_y, (right_y - left_y) / width
 
 
-def _amounts_below_or_to_right(lines: tuple[OCRLine, ...], index: int) -> list[str]:
+def amount_line_indices(lines: tuple[OCRLine, ...], index: int, *, same_row_only: bool = False) -> list[int]:
     """Prefer a numeric box on the same (possibly sloped) printed row."""
     geometry = _box_geometry(lines[index])
     on_row = []
     if geometry:
         width, height, x, y, slope = geometry
-        for other in lines:
+        for other_index, other in enumerate(lines):
             other_box = _box_geometry(other)
             if not other_box or not _looks_like_amount(other.text):
                 continue
@@ -344,8 +364,8 @@ def _amounts_below_or_to_right(lines: tuple[OCRLine, ...], index: int) -> list[s
             dx = other_x - x
             aligned = abs(other_y - y - slope * dx) <= max(height, other_height) * 0.6
             if aligned and dx >= (width + other_width) / 2:
-                on_row.append(other.text)
-    if on_row:
+                on_row.append(other_index)
+    if on_row or same_row_only:
         return on_row
     if index + 1 < len(lines) and _looks_like_amount(lines[index + 1].text):
         next_line = lines[index + 1]
@@ -356,8 +376,12 @@ def _amounts_below_or_to_right(lines: tuple[OCRLine, ...], index: int) -> list[s
             dy = other_y - y - slope * (other_x - x)
             if not 0 < dy <= 2 * max(height, other_height):
                 return []
-        return [next_line.text]
+        return [index + 1]
     return []
+
+
+def _amounts_below_or_to_right(lines: tuple[OCRLine, ...], index: int) -> list[str]:
+    return [lines[value_index].text for value_index in amount_line_indices(lines, index)]
 
 
 def _looks_like_amount(text: str) -> bool:
@@ -399,7 +423,7 @@ def _extract_amount(lines: tuple[OCRLine, ...]) -> tuple[Decimal | None, str | N
                 values = [f"{currency_label} {number}" for number in values]
         else:
             values = [value]
-        candidates.extend((rank, *_parse_money(value)) for value in values)
+        candidates.extend((rank, *parse_money(value)) for value in values)
 
     if not candidates:
         return None, None, False, ["Final payable amount is missing."]
