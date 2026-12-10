@@ -4,6 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal
 from io import BytesIO
 from pathlib import Path
+from threading import Barrier, Event
 from unittest.mock import Mock
 
 import pytest
@@ -13,6 +14,7 @@ from PIL import Image
 from backend.analysis.metrics import spend_by_category, total_spend
 from backend.analysis.processor import check_columns, clean_amount, clean_category, load_csv
 from backend.main import app
+from backend.receipts import router as receipt_router
 from backend.receipts import storage as storage_module
 from backend.receipts.currency import SUPPORTED_CURRENCIES, ReceiptCurrencyConverter
 from backend.receipts.image_processor import DEFAULT_MAX_FILE_BYTES
@@ -146,8 +148,6 @@ def test_swiss_conversion_preserves_existing_rows_and_integrates_with_readers(cl
 
 
 def test_requires_fresh_matching_conversion_and_explicit_inr_confirmation(client, reference_provider, monkeypatch):
-    from backend.receipts import router as receipt_router
-
     http, path = client
     token = _review_token("CHF", Decimal("54.50"))
     other_receipt = _review_token("CHF", Decimal("54.50"))
@@ -184,17 +184,25 @@ def test_requires_fresh_matching_conversion_and_explicit_inr_confirmation(client
     assert rows(path)[1][2] == "1823.34"
 
 
-def test_provider_conversion_can_round_to_same_numeric_amount(client, reference_provider):
+def test_provider_conversion_can_round_to_same_numeric_amount(client, reference_provider, monkeypatch):
     reference_provider.side_effect = lambda request, timeout: BytesIO(
         b'{"base":"CHF","quote":"INR","date":"2007-07-30","rate":1.0001}'
     )
     http, path = client
+    monkeypatch.setattr(receipt_router, "time", lambda: 1000)
     token = _review_token("CHF", Decimal("10.00"))
     result = http.post("/api/receipts/convert", json=conversion_request(token, original_amount="10.00"))
     assert result.json()["converted_amount"] == "10.00"
     reviewed = converted_review(token, result.json())
-    assert http.post("/api/receipts/confirm", json=reviewed).status_code == 201
-    assert rows(path)[1][2] == "10.00"
+    saved = http.post("/api/receipts/confirm", json=reviewed)
+    assert saved.status_code == 201
+    monkeypatch.setattr(receipt_router, "time", lambda: 1000 + receipt_router._CONVERSION_TOKEN_TTL)
+    repeat = http.post("/api/receipts/confirm", json={
+        **reviewed, "amount": "010.0", "conversion": {**reviewed["conversion"], "original_amount": "10.000"},
+    })
+    assert repeat.status_code == 201
+    assert repeat.json() == saved.json()
+    assert rows(path) == [HEADER, ["2007-07-30", "Food", "10.00", "Alpine House"]]
 
 
 def test_manual_rate_and_direct_inr_work_with_provider_disabled(client):
@@ -560,6 +568,55 @@ def test_processing_requires_exactly_one_image_field(client, recognizer):
     recognizer.recognize.assert_not_called()
 
 
+def test_processing_rejects_excess_uploads_before_decoding_and_releases_capacity(client, recognizer):
+    http, path = client
+    image = (FIXTURES / "grocery.png").read_bytes()
+    started = Barrier(3)
+    release = Event()
+
+    def pause_ocr(_image):
+        started.wait(timeout=10)
+        assert release.wait(timeout=10)
+        return recognizer.recognize.return_value
+
+    recognizer.recognize.side_effect = pause_ocr
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        pending = [pool.submit(upload, http, image) for _ in range(2)]
+        try:
+            started.wait(timeout=10)
+            rejected = upload(http, b"not an image")
+            assert rejected.status_code == 503
+            assert rejected.json()["detail"]["code"] == "receipt_processing_busy"
+            assert recognizer.recognize.call_count == 2
+        finally:
+            release.set()
+        assert all(request.result().status_code == 200 for request in pending)
+
+    recognizer.recognize.side_effect = None
+    assert upload(http, b"not an image").status_code == 400
+    assert upload(http, image).status_code == 200
+    assert not path.exists()
+
+
+@pytest.mark.parametrize(("route", "limit"), [
+    ("convert", "_MAX_CONVERSION_BYTES"), ("confirm", "_MAX_CONFIRMATION_BYTES"),
+])
+@pytest.mark.parametrize("chunked", [False, True])
+def test_receipt_json_limits_reject_before_conversion_or_storage(client, reference_provider, monkeypatch, route, limit, chunked):
+    http, path = client
+    monkeypatch.setattr(receipt_router, limit, 1024)
+    chunks = [b'{"private":"', b"x" * 1024, b'"}']
+    response = http.post(
+        f"/api/receipts/{route}", headers={"Content-Type": "application/json"},
+        content=iter(chunks) if chunked else b"".join(chunks),
+    )
+    assert response.status_code == 413
+    assert response.json()["detail"]["code"] == "receipt_request_too_large"
+    assert "private" not in response.text
+    assert not path.parent.exists()
+    reference_provider.assert_not_called()
+
+
 def test_ocr_failure_is_sanitized(client, recognizer, caplog):
     http, expense_path = client
     recognizer.recognize.side_effect = ReceiptOCRError(r"Private receipt text at C:\mock\private.png")
@@ -679,7 +736,8 @@ def test_multiple_confirmations_preserve_existing_rows_and_file_encoding(client)
     original = '\ufeffDate,Category,Amount,Description\n2026-12-04,Travel,10.00,"Café, Wren"'.encode()
     path.write_bytes(original)
     for merchant in ("Alder Kite Market", "Copper Finch Cafe"):
-        assert http.post("/api/receipts/confirm", json={**REVIEWED, "merchant": merchant}).status_code == 201
+        reviewed = {**REVIEWED, "merchant": merchant, "review_token": _review_token("INR", Decimal("950.00"))}
+        assert http.post("/api/receipts/confirm", json=reviewed).status_code == 201
 
     assert path.read_bytes().startswith(original)
     assert rows(path) == [
@@ -719,14 +777,17 @@ def test_storage_failure_does_not_report_success_or_leave_partial_data(client, m
     def fail_replace(*args):
         raise PermissionError(r"C:\mock\private.csv is locked")
 
-    monkeypatch.setattr(storage_module.os, "replace", fail_replace)
-    result = http.post("/api/receipts/confirm", json=REVIEWED)
+    with monkeypatch.context() as failure:
+        failure.setattr(storage_module.os, "replace", fail_replace)
+        result = http.post("/api/receipts/confirm", json=REVIEWED)
 
     assert result.status_code == 503
     assert result.json()["detail"]["code"] == "storage_failed"
     assert "private" not in (result.text + caplog.text).lower()
     assert path.read_bytes() == original
     assert list(path.parent.iterdir()) == [path]
+    assert http.post("/api/receipts/confirm", json=REVIEWED).status_code == 201
+    assert rows(path) == [HEADER, ["2026-12-05", "Food", "950.00", "Alder Kite Market"]]
 
 
 def test_transient_windows_replace_denial_retries_the_same_expense(client, monkeypatch):
@@ -756,7 +817,9 @@ def test_concurrent_confirmations_share_a_single_header_and_keep_every_row(clien
     merchants = [f"Synthetic Merchant {number}" for number in range(20)]
 
     def confirm(merchant):
-        return http.post("/api/receipts/confirm", json={**REVIEWED, "merchant": merchant})
+        return http.post("/api/receipts/confirm", json={
+            **REVIEWED, "merchant": merchant, "review_token": _review_token("INR", Decimal("950.00")),
+        })
 
     with ThreadPoolExecutor(max_workers=8) as pool:
         failures = [(response.status_code, response.json()) for response in pool.map(confirm, merchants)
@@ -777,6 +840,7 @@ def test_csv_is_consumable_by_existing_analysis_and_chatbot(client, monkeypatch)
     assert http.post("/api/receipts/confirm", json=REVIEWED).status_code == 201
     assert http.post("/api/receipts/confirm", json={
         **REVIEWED, "amount": "12.50", "category": "Travel", "merchant": "Wren Station",
+        "review_token": _review_token("INR", Decimal("12.50")),
     }).status_code == 201
     data, amount_warnings = clean_amount(check_columns(load_csv(path)))
     data, category_warnings = clean_category(data)
@@ -815,25 +879,125 @@ def test_storage_publishes_complete_staged_csv(client, monkeypatch):
     assert list(path.parent.iterdir()) == [path]
 
 
-def test_repeated_confirmation_appends_and_chatbot_requires_reload(client, monkeypatch):
+def test_repeated_confirmation_returns_original_result_and_chatbot_requires_reload(client, monkeypatch):
     from backend.chatbot import tools as chatbot_tools
 
     http, path = client
     for attribute, empty in (("_expenses", None), ("_warnings", []), ("_path", None)):
         monkeypatch.setattr(chatbot_tools, attribute, empty)
 
-    assert http.post("/api/receipts/confirm", json=REVIEWED).status_code == 201
+    saved = http.post("/api/receipts/confirm", json=REVIEWED)
+    assert saved.status_code == 201
     assert chatbot_tools.set_expense_file(path) == []
     assert total_spend(chatbot_tools.get_expenses()) == 950
 
-    assert http.post("/api/receipts/confirm", json=REVIEWED).status_code == 201
-    _, *saved = rows(path)
-    assert len(saved) == 2
-    assert saved[0] == saved[1]
+    assert http.post("/api/receipts/confirm", json=REVIEWED).json() == saved.json()
+    normalized_retry = {**REVIEWED, "amount": "0950.000", "merchant": " Alder   Kite Market ", "category": " food "}
+    repeat = http.post("/api/receipts/confirm", json=normalized_retry)
+    assert repeat.status_code == 201
+    assert repeat.json() == saved.json()
+    assert rows(path) == [HEADER, ["2026-12-05", "Food", "950.00", "Alder Kite Market"]]
+
+    new_review = {**REVIEWED, "review_token": _review_token("INR", Decimal("950.00"))}
+    assert http.post("/api/receipts/confirm", json=new_review).status_code == 201
     assert total_spend(load_csv(path)) == 1900
     assert total_spend(chatbot_tools.get_expenses()) == 950
     assert chatbot_tools.set_expense_file(path) == []
     assert total_spend(chatbot_tools.get_expenses()) == 1900
+
+
+def test_concurrent_identical_confirmations_append_one_row(client):
+    http, path = client
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        results = list(pool.map(lambda _: http.post("/api/receipts/confirm", json=REVIEWED), range(8)))
+    assert all(response.status_code == 201 and response.json() == results[0].json() for response in results)
+    assert rows(path) == [HEADER, ["2026-12-05", "Food", "950.00", "Alder Kite Market"]]
+
+
+@pytest.mark.parametrize("changes", [
+    {"amount": "12.50"}, {"merchant": "Wren Station"}, {"category": "Travel"}, {"date": "2026-12-06"},
+])
+def test_consumed_confirmation_rejects_changed_details(client, changes):
+    http, path = client
+    assert http.post("/api/receipts/confirm", json=REVIEWED).status_code == 201
+    response = http.post("/api/receipts/confirm", json={**REVIEWED, **changes})
+    assert response.status_code == 409
+    assert response.json()["detail"]["code"] == "confirmation_conflict"
+    assert len(rows(path)) == 2
+
+
+def test_tampered_review_cannot_replay_a_saved_confirmation(client):
+    http, path = client
+    assert http.post("/api/receipts/confirm", json=REVIEWED).status_code == 201
+    token = REVIEWED["review_token"]
+    tampered = token[:-1] + ("0" if token[-1] != "0" else "1")
+    response = http.post("/api/receipts/confirm", json={**REVIEWED, "review_token": tampered})
+    assert response.status_code == 422
+    assert response.json()["detail"]["code"] == "invalid_review"
+    assert len(rows(path)) == 2
+
+
+def test_identical_uploads_receive_separate_saveable_review_identities(client, recognizer):
+    http, path = client
+    image = (FIXTURES / "grocery.png").read_bytes()
+    processed = [upload(http, image) for _ in range(2)]
+    assert all(response.status_code == 200 for response in processed)
+    first, second = (response.json() for response in processed)
+    tokens = [first.pop("review_token"), second.pop("review_token")]
+    assert first == second
+    assert tokens[0] != tokens[1]
+    for token in tokens:
+        assert http.post("/api/receipts/confirm", json={**REVIEWED, "review_token": token}).status_code == 201
+    header, first_row, second_row = rows(path)
+    assert header == HEADER
+    assert first_row == second_row
+
+
+def test_confirmation_capacity_keeps_valid_retries_and_expired_reviews_stay_unusable(client, monkeypatch):
+    http, path = client
+    now = 1000
+    monkeypatch.setattr(receipt_router, "monotonic", lambda: now)
+    monkeypatch.setattr(storage_module, "monotonic", lambda: now)
+    monkeypatch.setattr(storage_module, "_MAX_CONFIRMATIONS", 1)
+    monkeypatch.setattr(storage_module, "_CONFIRMATIONS", {})
+    first = {**REVIEWED, "review_token": _review_token("INR", Decimal("950.00"))}
+    saved = http.post("/api/receipts/confirm", json=first)
+    assert saved.status_code == 201
+    now += 1
+    waiting = {**REVIEWED, "review_token": _review_token("INR", Decimal("950.00"))}
+    full = http.post("/api/receipts/confirm", json=waiting)
+    assert full.status_code == 503
+    assert full.json()["detail"]["code"] == "confirmation_busy"
+    assert http.post("/api/receipts/confirm", json=first).json() == saved.json()
+    assert len(rows(path)) == 2
+
+    now += receipt_router._REVIEW_TTL - 1
+    assert http.post("/api/receipts/confirm", json=waiting).status_code == 201
+    expired = http.post("/api/receipts/confirm", json=first)
+    assert expired.status_code == 422
+    assert expired.json()["detail"]["code"] == "review_expired"
+    with monkeypatch.context() as before_lock:
+        before_lock.setattr(receipt_router, "monotonic", lambda: now - 1)
+        assert http.post("/api/receipts/confirm", json=first).json()["detail"]["code"] == "review_expired"
+    assert len(rows(path)) == 3
+
+
+def test_confirmation_retry_is_scoped_to_the_resolved_csv_path(client, monkeypatch):
+    http, path = client
+    first = http.post("/api/receipts/confirm", json=REVIEWED)
+    assert first.status_code == 201
+    monkeypatch.setenv("EXPENSE_CSV_PATH", str(path.parent / "unused" / ".." / path.name))
+    same = http.post("/api/receipts/confirm", json=REVIEWED)
+    assert same.status_code == 201
+    assert same.json() == first.json()
+    assert len(rows(path)) == 2
+
+    other_path = path.with_name("other.csv")
+    monkeypatch.setenv("EXPENSE_CSV_PATH", str(other_path))
+    other = http.post("/api/receipts/confirm", json={**REVIEWED, "category": "Travel"})
+    assert other.status_code == 201
+    assert rows(other_path) == [HEADER, ["2026-12-05", "Travel", "950.00", "Alder Kite Market"]]
+    assert len(rows(path)) == 2
 
 
 def test_storage_defaults_to_provisional_runtime_path(monkeypatch):

@@ -5,7 +5,9 @@ __pycache__/
 notebooks/
 daily_notes.md
 .env
-/data/runtime/expenses.csv
+.env.*
+!.env.example
+/data/runtime/*.csv
 /data/runtime/.receipt-expenses-*.tmp
 /frontend/node_modules/
 /frontend/dist/

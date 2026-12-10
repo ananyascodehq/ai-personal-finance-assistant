@@ -36,6 +36,18 @@ def test_merchant_is_preserved_in_any_case(name):
     assert extract("TAX INVOICE", "Invoice No: ABC-19", name, "Date: 2026-12-05").merchant == name
 
 
+@pytest.mark.parametrize("heading", [
+    "TAX-INVOICE", "Tax  Invoice #8132", "Tax Receipt", "Tax-Bill: A-1042", "Tax Invoice 123", "Tax Invoice Original Copy",
+])
+def test_tax_document_headings_are_skipped_before_merchant(heading):
+    assert extract(heading, "Cedar Market", "Date: 2026-12-05").merchant == "Cedar Market"
+
+
+@pytest.mark.parametrize("merchant", ["Tax Invoice Solutions", "Tax-Invoice Labs", "Tax Receipt North"])
+def test_tax_heading_words_can_be_part_of_a_merchant_name(merchant):
+    assert extract(merchant, "Date: 2026-12-05").merchant == merchant
+
+
 def test_skips_headers_addresses_ids_and_payment_labels():
     result = extract(
         "TAX INVOICE", "Invoice No: 1001", "50 Hill Street", "Cedar Road", "GSTIN 07ABCDE1234Z",

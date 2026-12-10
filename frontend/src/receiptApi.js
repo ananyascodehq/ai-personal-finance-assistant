@@ -4,10 +4,15 @@ const ERROR_MESSAGES = {
   upload_too_large: "Choose a receipt image that is 10 MiB or smaller.",
   image_too_large: "The image exceeds the pixel limit. Resize it and try again.",
   upload_failed: "The upload could not be read. Try again.",
+  receipt_processing_busy: "Receipt processing is busy. Try again shortly.",
   ocr_failed: "Receipt text recognition failed. Try again or choose another image.",
   processing_failed: "The receipt could not be processed. Try again.",
   invalid_confirmation: "Check the reviewed fields and make sure the amount is in INR and uses a supported decimal value.",
   invalid_review: "Choose the image again and process the receipt before confirming.",
+  review_expired: "This receipt review expired. Check whether the expense was saved before processing it again.",
+  confirmation_conflict: "This receipt review was already saved with different details.",
+  confirmation_busy: "Receipt confirmation is at capacity. Try again later.",
+  receipt_request_too_large: "The reviewed receipt request is too large.",
   manual_inr_required: "Enter a verified INR amount manually. A foreign amount cannot be saved directly as INR.",
   original_currency_required: "Select INR only if the original payable amount was in INR. Otherwise enter a verified INR equivalent.",
   receipt_amount_mismatch: "Review the amount again before confirming.",
@@ -29,6 +34,18 @@ const ERROR_MESSAGES = {
   storage_failed: "The expense could not be saved. Try again.",
 };
 
+const FIELD_GUIDANCE = new Set([
+  "Enter a non-empty merchant name using plain text.",
+  "Enter a valid transaction date in YYYY-MM-DD format.",
+  "Enter a positive supported INR amount as a plain decimal string.",
+  "Enter a non-empty category using plain text.",
+  "Confirm the amount is in INR. Other currencies are unsupported.",
+  "Explicitly confirm that the reviewed amount is in INR.",
+  "Choose a supported three-letter currency code.",
+  "Enter a positive original amount as a plain decimal string.",
+  "Enter a positive exchange rate as a plain decimal string.",
+]);
+
 async function post(baseUrl, endpoint, options, successStatus, fallback) {
   let response;
   try {
@@ -43,7 +60,11 @@ async function post(baseUrl, endpoint, options, successStatus, fallback) {
 
   const body = await response.json().catch(() => null);
   if (response.status !== successStatus || !body) {
-    const code = body?.detail?.code;
+    const { code, message } = body?.detail ?? {};
+    if (response.status === 422 && (code === "invalid_confirmation" || code === "invalid_conversion")
+      && FIELD_GUIDANCE.has(message)) {
+      throw new Error(message);
+    }
     throw new Error(Object.hasOwn(ERROR_MESSAGES, code) ? ERROR_MESSAGES[code] : fallback);
   }
   return body;

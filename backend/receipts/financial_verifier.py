@@ -7,6 +7,7 @@ from decimal import Decimal, localcontext
 from .extractor import (
     AMBIGUOUS_CURRENCIES,
     CURRENCY_MINOR_UNITS,
+    TAX_DOCUMENT_HEADING,
     _FINAL_AMOUNT,
     _INLINE_EQUIVALENT,
     amount_line_indices,
@@ -41,7 +42,6 @@ _LABEL = re.compile(
     r"^(?:" + "|".join(f"(?P<{key}>{rule[0]})" for key, rule in _RULES.items()) + r")\b",
     re.IGNORECASE,
 )
-_TAX_DOCUMENT_HEADING = re.compile(r"^tax[\s-]+(?:invoice|receipt|bill)\b", re.IGNORECASE)
 _TAX = r"(?:sales tax|tax(?:es)?|GST|VAT)"
 _DISCOUNTS = r"discounts?"
 _FEES = r"(?:fees?|(?:additional )?charges?)"
@@ -70,7 +70,6 @@ _EMPTY_BRACKETS = re.compile(r"\([\s,;/]*\)|\[[\s,;/]*\]")
 @dataclass(frozen=True)
 class _Observed:
     component: FinancialComponent
-    label_line: int
     amount_line: int
 
 
@@ -103,7 +102,7 @@ def _extract_components(
     unscoped_terms: set[str] = set()
     warnings: list[str] = []
     for index, line in enumerate(lines):
-        if _TAX_DOCUMENT_HEADING.match(line.text):
+        if TAX_DOCUMENT_HEADING.fullmatch(line.text):
             continue
         statement, remaining = _qualifiers(_GENERAL_SCOPE.sub("", line.text))
         if statement and not remaining.rstrip(".!"):
@@ -151,7 +150,7 @@ def _extract_components(
         if kind == "discount":
             amount = amount.copy_abs()
         component = FinancialComponent(kind=kind, label=label, amount=amount, currency=component_currency)
-        groups.setdefault(key, []).append(_Observed(component, index, source))
+        groups.setdefault(key, []).append(_Observed(component, source))
 
     uses: dict[int, set[str]] = {}
     for key, observations in groups.items():

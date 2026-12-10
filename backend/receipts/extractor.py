@@ -69,8 +69,13 @@ AMBIGUOUS_CURRENCIES = {
 }
 
 _MERCHANT_LABEL = re.compile(r"^(?:merchant|store|seller|sold by)\s*:\s*(.*)$", _FLAGS)
+TAX_DOCUMENT_HEADING = re.compile(
+    r"tax[\s-]+(?:invoice|receipt|bill)"
+    r"(?:\s+[0-9]+|\s*(?:[#:]|no\b\.?\s*[:#]?)\s*[a-z0-9/-]*[0-9][a-z0-9/-]*)?"
+    r"(?:\s+(?:original|duplicate)(?:\s+copy)?)?\s*[:.]?", _FLAGS,
+)
 _HEADER_NOISE = re.compile(
-    r"^(?:(?:tax\s+)?(?:receipt|invoice|bill)\b|sales receipt\b|cash memo\b|"
+    r"^(?:(?:receipt|invoice|bill)\b|sales receipt\b|cash memo\b|"
     r"(?:order|transaction|reference|ref|terminal|register|table|counter|tax id|gstin|gst|vat|tin|"
     r"phone|tel|telephone|mobile|fax|contact|e-?mail|website|address|"
     r"payment|cash|card|upi|paid|visa|mastercard|amex|"
@@ -144,7 +149,10 @@ def _extract_merchant(lines: tuple[OCRLine, ...]) -> tuple[str | None, str | Non
                 name_index = index + 1
             if _DATE.search(text) or _DATE_LABEL.match(text) or _FINAL_AMOUNT.match(text):
                 continue
-        if _HEADER_NOISE.match(text) or _BRANCH_DETAIL.match(text) or _ADDRESS.search(text) or "@" in text:
+        if (
+            TAX_DOCUMENT_HEADING.fullmatch(text) or _HEADER_NOISE.match(text) or _BRANCH_DETAIL.match(text)
+            or _ADDRESS.search(text) or "@" in text
+        ):
             continue
         if _INLINE_ITEM_PRICE.search(text) or _MONEY.fullmatch(text):
             break

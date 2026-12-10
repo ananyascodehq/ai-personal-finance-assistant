@@ -202,7 +202,7 @@ test("reviews missing and foreign-currency fields, handles a storage failure, an
   await expect(page.getByRole("button", { name: "Process Receipt" })).toBeDisabled();
 });
 
-test("uses the actual backend for isolated OCR reviews and saves exactly the reviewed row", async ({ page }, testInfo) => {
+test("uses real OCR and retries a lost confirmation response without saving twice", async ({ page }, testInfo) => {
   const expenseCsvPath = testInfo.config.metadata.expenseCsvPath;
   const checkCsvAbsent = () => expect(readFile(expenseCsvPath)).rejects.toMatchObject({ code: "ENOENT" });
   const image = page.getByLabel("Receipt image");
@@ -244,13 +244,27 @@ test("uses the actual backend for isolated OCR reviews and saves exactly the rev
   await merchant.fill("Alder Kite Market Reviewed");
   await page.getByLabel("Category").fill("House Supplies");
   await inr.check();
-  const response = page.waitForResponse((reply) => reply.url().endsWith("/api/receipts/confirm"));
-  await page.getByRole("button", { name: "Confirm & Add Expense" }).click();
-  expect((await response).status()).toBe(201);
+  const expectedCsv = "Date,Category,Amount,Description\r\n2026-12-05,House Supplies,950.00,Alder Kite Market Reviewed\r\n";
+  const attempts = [];
+  const statuses = [];
+  await page.route(confirmRoute, async (route) => {
+    attempts.push(route.request().postDataJSON());
+    const response = await route.fetch();
+    statuses.push(response.status());
+    if (attempts.length === 1) await route.abort();
+    else await route.fulfill({ response });
+  });
+  const confirm = page.getByRole("button", { name: "Confirm & Add Expense" });
+  await confirm.click();
+  await expect(page.getByRole("alert")).toContainText("Could not reach the receipt service");
+  expect(await readFile(expenseCsvPath, "utf8")).toBe(expectedCsv);
+  await confirm.click();
   await expect(page.getByRole("heading", { name: "Expense added" })).toBeVisible();
+  expect(statuses).toEqual([201, 201]);
+  expect(attempts).toHaveLength(2);
+  expect(attempts[1]).toEqual(attempts[0]);
   await expect(page.getByRole("status")).toContainText("INR 950.00 · House Supplies");
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
-  const expectedCsv = "Date,Category,Amount,Description\r\n2026-12-05,House Supplies,950.00,Alder Kite Market Reviewed\r\n";
   expect(await readFile(expenseCsvPath, "utf8")).toBe(expectedCsv);
 
   await page.getByRole("button", { name: "Start a new receipt" }).click();
@@ -264,6 +278,28 @@ test("uses the actual backend for isolated OCR reviews and saves exactly the rev
   await expect(merchant).toHaveValue(/Alder Kite Market/i);
   await expect(inr).not.toBeChecked();
   expect(await readFile(expenseCsvPath, "utf8")).toBe(expectedCsv);
+});
+
+test("shows only allowed field guidance from failed confirmation replies", async ({ page }) => {
+  await page.route(processRoute, (route) => route.fulfill({ json: extraction }));
+  let attempts = 0;
+  await page.route(confirmRoute, (route) => route.fulfill({
+    status: 422,
+    json: { detail: {
+      code: "invalid_confirmation",
+      message: ++attempts === 1 ? "Enter a non-empty merchant name using plain text." : "Internal private detail",
+    } },
+  }));
+  await page.goto("/");
+  await page.getByLabel("Receipt image").setInputFiles(grocery);
+  await page.getByRole("button", { name: "Process Receipt" }).click();
+  await page.getByLabel("I confirm the amount is in INR").check();
+  const confirm = page.getByRole("button", { name: "Confirm & Add Expense" });
+  await confirm.click();
+  await expect(page.getByRole("alert")).toContainText("Enter a non-empty merchant name using plain text.");
+  await confirm.click();
+  await expect(page.getByRole("alert")).toContainText("Check the reviewed fields");
+  await expect(page.getByText("Internal private detail")).toHaveCount(0);
 });
 
 test("keeps an explicit INR receipt simple even when reference rates are available", async ({ page }) => {

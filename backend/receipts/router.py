@@ -6,7 +6,8 @@ from collections.abc import AsyncIterator
 from decimal import Decimal
 from hashlib import sha256
 from secrets import token_bytes, token_hex
-from time import time
+from threading import BoundedSemaphore
+from time import monotonic, time
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -32,13 +33,26 @@ from .extractor import is_foreign_currency
 from .image_processor import DEFAULT_MAX_FILE_BYTES, ReceiptImageError, ReceiptImageLimitError
 from .ocr_engine import ReceiptOCRError
 from .service import ReceiptProcessingService
-from .storage import ExpenseStorageError, InvalidExpenseSchema, ReceiptExpenseStorage
+from .storage import (
+    ConfirmationCapacity,
+    ConfirmationConflict,
+    ExpenseStorageError,
+    InvalidExpenseSchema,
+    ReceiptExpenseStorage,
+    ReviewExpired,
+)
 
 _service = ReceiptProcessingService()
 _currency_converter = ReceiptCurrencyConverter()
 _REVIEW_KEY = token_bytes(32)
+_REVIEW_TTL = 60 * 60
 _CONVERSION_TOKEN_TTL = 15 * 60
 _MAX_MULTIPART_BYTES = DEFAULT_MAX_FILE_BYTES + 64 * 1024
+_MAX_CONVERSION_BYTES = 4 * 1024
+# Allow the existing CSV field limits even when JSON encodes Unicode as escapes.
+_MAX_CONFIRMATION_BYTES = 4 * 1024 * 1024
+_OCR_SLOTS = BoundedSemaphore(2)
+_REVIEW_EXPIRED_MESSAGE = "This receipt review expired. Check whether the expense was saved before processing it again."
 _VALIDATION_MESSAGES = {
     "merchant": "Enter a non-empty merchant name using plain text.",
     "date": "Enter a valid transaction date in YYYY-MM-DD format.",
@@ -80,18 +94,23 @@ def _review_signature(payload: str) -> str:
 
 
 def _review_token(currency: str | None, amount: Decimal | None, foreign_only: bool = False) -> str:
-    # The nonce makes two receipts with the same OCR result distinct without server-side receipt state.
-    evidence = [currency, _amount_digest(amount), foreign_only or is_foreign_currency(currency), token_hex(12)]
+    # A process-local deadline stays valid through wall-clock adjustments.
+    evidence = [
+        currency, _amount_digest(amount), foreign_only or is_foreign_currency(currency),
+        token_hex(12), int(monotonic()) + _REVIEW_TTL,
+    ]
     payload = json.dumps(evidence, separators=(",", ":")).encode("ascii").hex()
     return f"{payload}.{_review_signature(payload)}"
 
 
-def _read_review(token: str) -> tuple[str | None, str | None, bool]:
+def _read_review(token: str) -> tuple[str | None, str | None, bool, str, int]:
     payload, signature = token.split(".")
     if not hmac.compare_digest(signature, _review_signature(payload)):
         raise _error(422, "invalid_review", "Process the receipt again before continuing.")
-    currency, original, foreign_only, _ = json.loads(bytes.fromhex(payload))
-    return currency, original, foreign_only
+    currency, original, foreign_only, operation, deadline = json.loads(bytes.fromhex(payload))
+    if deadline <= monotonic():
+        raise _error(422, "review_expired", _REVIEW_EXPIRED_MESSAGE)
+    return currency, original, foreign_only, operation, deadline
 
 
 def _conversion_token(request: ReceiptConversionRequest, result: ReceiptConversionResponse) -> str:
@@ -130,8 +149,9 @@ def _validate_conversion(receipt: ConfirmedReceiptRequest) -> None:
         raise _error(422, "invalid_conversion_evidence", "The reviewed fields changed. Obtain a new conversion or enter the INR amount manually.")
 
 
-def _validate_review(receipt: ConfirmedReceiptRequest) -> None:
-    currency, original, foreign_only = _read_review(receipt.review_token)
+def _validate_review(
+    receipt: ConfirmedReceiptRequest, currency: str | None, original: str | None, foreign_only: bool,
+) -> None:
     if receipt.amount_source in {"conversion", "manual_rate"}:
         _validate_conversion(receipt)
         return
@@ -150,12 +170,39 @@ def _validate_review(receipt: ConfirmedReceiptRequest) -> None:
             raise _error(422, "original_currency_required", "Select INR only if the original payable amount was in INR.")
 
 
+def _confirmation_fingerprint(receipt: ConfirmedReceiptRequest) -> bytes:
+    payload = receipt.model_dump(mode="json", exclude={"review_token"})
+    payload["amount"] = _amount_digest(receipt.amount)
+    if receipt.conversion is not None:
+        payload["conversion"]["original_amount"] = _amount_digest(receipt.conversion.original_amount)
+    return sha256(json.dumps(payload, separators=(",", ":"), sort_keys=True).encode("ascii")).digest()
+
+
+def _limit_json_body(request: Request, limit: int) -> Request:
+    size = 0
+
+    async def receive():
+        nonlocal size
+        message = await request.receive()
+        if message["type"] == "http.request":
+            size += len(message.get("body", b""))
+            if size > limit:
+                raise _error(413, "receipt_request_too_large", "The reviewed receipt request is too large.")
+        return message
+
+    return Request(request.scope, receive=receive)
+
+
 class _ReceiptRoute(APIRoute):
     def get_route_handler(self):
         handle = super().get_route_handler()
         is_conversion = self.path.endswith("/convert")
+        is_confirmation = self.path.endswith("/confirm")
 
         async def sanitized_handler(request: Request):
+            if is_conversion or is_confirmation:
+                limit = _MAX_CONVERSION_BYTES if is_conversion else _MAX_CONFIRMATION_BYTES
+                request = _limit_json_body(request, limit)
             try:
                 return await handle(request)
             except RequestValidationError as error:
@@ -184,6 +231,15 @@ def get_currency_converter() -> ReceiptCurrencyConverter:
 
 def get_expense_storage() -> ReceiptExpenseStorage:
     return ReceiptExpenseStorage.from_config()
+
+
+async def _admit_receipt() -> AsyncIterator[None]:
+    if not _OCR_SLOTS.acquire(blocking=False):
+        raise _error(503, "receipt_processing_busy", "Receipt processing is busy. Try again shortly.")
+    try:
+        yield
+    finally:
+        _OCR_SLOTS.release()
 
 
 async def _bounded_multipart(request: Request) -> AsyncIterator[bytes]:
@@ -225,6 +281,7 @@ async def _read_receipt(request: Request) -> bytes:
 @router.post(
     "/process",
     response_model=ReceiptProcessingResponse,
+    dependencies=[Depends(_admit_receipt)],
     responses={code: {"model": ReceiptErrorResponse} for code in (400, 413, 500, 503)},
     openapi_extra={
         "requestBody": {
@@ -278,7 +335,7 @@ async def process_receipt(
 @router.post(
     "/convert",
     response_model=ReceiptConversionResponse,
-    responses={code: {"model": ReceiptErrorResponse} for code in (404, 422, 429, 502, 503, 504)},
+    responses={code: {"model": ReceiptErrorResponse} for code in (404, 413, 422, 429, 502, 503, 504)},
 )
 def convert_receipt(
     request: ReceiptConversionRequest,
@@ -321,16 +378,25 @@ def convert_receipt(
     "/confirm",
     response_model=ConfirmedExpenseResponse,
     status_code=201,
-    responses={code: {"model": ReceiptErrorResponse} for code in (409, 422, 503)},
+    responses={code: {"model": ReceiptErrorResponse} for code in (409, 413, 422, 503)},
 )
 def confirm_receipt(
     receipt: ConfirmedReceiptRequest,
     storage: Annotated[ReceiptExpenseStorage, Depends(get_expense_storage)],
 ) -> ConfirmedExpenseResponse:
-    _validate_review(receipt)
+    currency, original, foreign_only, operation, deadline = _read_review(receipt.review_token)
     expense = ConfirmedExpenseResponse.model_validate(receipt)
     try:
-        storage.append(receipt)
+        expense.amount = storage.confirm(
+            receipt, operation, deadline, _confirmation_fingerprint(receipt),
+            lambda: _validate_review(receipt, currency, original, foreign_only),
+        )
+    except ReviewExpired:
+        raise _error(422, "review_expired", _REVIEW_EXPIRED_MESSAGE) from None
+    except ConfirmationConflict:
+        raise _error(409, "confirmation_conflict", "This receipt review was already saved with different details.") from None
+    except ConfirmationCapacity:
+        raise _error(503, "confirmation_busy", "Receipt confirmation is at capacity. Try again later.") from None
     except InvalidExpenseSchema:
         raise _error(409, "invalid_expense_csv", "The configured expense CSV has an incompatible format.") from None
     except ExpenseStorageError:
