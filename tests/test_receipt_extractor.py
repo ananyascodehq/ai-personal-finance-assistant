@@ -265,6 +265,25 @@ def test_conflicting_or_ambiguous_amounts_are_unresolved(lines):
     assert any("amount is ambiguous" in warning for warning in result.warnings)
 
 
+@pytest.mark.parametrize(("lines", "currency"), [
+    (("Total INR 500.00", "Total INR 550.00"), "INR"),
+    (("Grand total CHF 54.50", "Amount payable CHF 59.50", "Total INR 1823.35"), "CHF"),
+    (("Total USD $14.00", "Total 15.00 USD (Equivalent EUR 13.25)", "Total equivalent INR 1260.00"), "USD"),
+    (("Total", "EUR", "20.00", "Total (EUR)", "25.00"), "EUR"),
+    (("Total INR 500.00", "Total USD 550.00"), None),
+    (("Total $14.00", "Total $15.00"), None),
+    (("Total USD 14.00", "Total $15.00"), None),
+    (("Total INR 500.00", "Total 550.00", "Currency: INR"), None),
+    (("Total INR 500.00", "Total INR 550.00", "Currency: CHF"), None),
+    (("Total INR 500.00", "Total INR 0.00"), None),
+])
+def test_conflicting_payables_keep_only_currency_established_by_each_candidate(lines, currency):
+    result = extract(*lines)
+    assert (result.amount, result.currency) == (None, currency)
+    assert result.foreign_only is (currency not in (None, "INR"))
+    assert any("amount is ambiguous" in warning for warning in result.warnings)
+
+
 @pytest.mark.parametrize("number", ["twelve", "NaN", "Infinity", "12,34,56", "10.00 15.00", "54.50 TAX"])
 def test_invalid_amounts_are_unresolved(number):
     result = extract(f"Total: {number}")
@@ -297,7 +316,7 @@ def test_refund_policy_does_not_turn_a_sale_into_a_credit_receipt():
 ])
 def test_unrelated_numbers_do_not_fill_a_missing_amount(lines):
     result = extract(*lines)
-    assert result.amount is None
+    assert result.amount is result.currency is None
     assert any("amount is missing" in warning for warning in result.warnings)
 
 

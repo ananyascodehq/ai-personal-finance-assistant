@@ -394,6 +394,38 @@ def test_foreign_currency_remains_identified_for_review(client, recognizer):
     assert not expense_path.exists()
 
 
+@pytest.mark.parametrize("currency", ["INR", "CHF"])
+def test_conflicting_payables_require_manually_reviewed_amount(client, recognizer, currency):
+    http, path = client
+    recognizer.recognize.return_value = OCRResult(tuple(OCRLine(line) for line in (
+        "Alder Kite Market", "Date: 2026-12-05", f"Total {currency} 500.00", f"Total {currency} 550.00",
+    )))
+    response = upload(http, (FIXTURES / "grocery.png").read_bytes())
+    assert response.status_code == 200
+    receipt = response.json()
+    assert (receipt["amount"], receipt["currency"], receipt["foreign_only"]) == (None, currency, currency != "INR")
+    assert any("amount is ambiguous" in warning for warning in receipt["warnings"])
+    verification = receipt["financial_verification"]
+    assert (verification["status"], verification["currency"], verification["payable_amount"]) == (
+        "inconclusive", currency, None,
+    )
+
+    reviewed = {**REVIEWED, "review_token": receipt["review_token"]}
+    for changes, code in (
+        ({"amount_source": "ocr"}, "manual_inr_required"),
+        ({"amount": None}, "invalid_confirmation"),
+        ({"amount": "0.00"}, "invalid_confirmation"),
+        ({"inr_confirmed": False}, "invalid_confirmation"),
+    ):
+        response = http.post("/api/receipts/confirm", json={**reviewed, **changes})
+        assert response.status_code == 422
+        assert response.json()["detail"]["code"] == code
+        assert not path.exists()
+
+    assert http.post("/api/receipts/confirm", json=reviewed).status_code == 201
+    assert rows(path) == [HEADER, ["2026-12-05", "Food", "950.00", "Alder Kite Market"]]
+
+
 def test_swiss_receipt_requires_a_separate_confirmed_manual_inr_amount(client, recognizer):
     http, expense_path = client
     recognizer.recognize.return_value = OCRResult(tuple(OCRLine(line) for line in (
@@ -757,6 +789,51 @@ def test_csv_is_consumable_by_existing_analysis_and_chatbot(client, monkeypatch)
         monkeypatch.setattr(chatbot_tools, attribute, empty)
     assert chatbot_tools.set_expense_file(path) == []
     assert chatbot_tools.get_expenses().equals(data)
+
+
+def test_storage_publishes_complete_staged_csv(client, monkeypatch):
+    http, path = client
+    path.parent.mkdir()
+    original = b"Date,Category,Amount,Description\n2025-02-11,Travel,12.50,Wren Station"
+    path.write_bytes(original)
+    replace = storage_module.os.replace
+    observed = []
+
+    def observe_replace(source, destination):
+        assert source.parent == destination.parent
+        assert destination.read_bytes() == original
+        observed.extend(rows(source))
+        replace(source, destination)
+
+    monkeypatch.setattr(storage_module.os, "replace", observe_replace)
+    assert http.post("/api/receipts/confirm", json=REVIEWED).status_code == 201
+    assert rows(path) == observed == [
+        HEADER,
+        ["2025-02-11", "Travel", "12.50", "Wren Station"],
+        ["2026-12-05", "Food", "950.00", "Alder Kite Market"],
+    ]
+    assert list(path.parent.iterdir()) == [path]
+
+
+def test_repeated_confirmation_appends_and_chatbot_requires_reload(client, monkeypatch):
+    from backend.chatbot import tools as chatbot_tools
+
+    http, path = client
+    for attribute, empty in (("_expenses", None), ("_warnings", []), ("_path", None)):
+        monkeypatch.setattr(chatbot_tools, attribute, empty)
+
+    assert http.post("/api/receipts/confirm", json=REVIEWED).status_code == 201
+    assert chatbot_tools.set_expense_file(path) == []
+    assert total_spend(chatbot_tools.get_expenses()) == 950
+
+    assert http.post("/api/receipts/confirm", json=REVIEWED).status_code == 201
+    _, *saved = rows(path)
+    assert len(saved) == 2
+    assert saved[0] == saved[1]
+    assert total_spend(load_csv(path)) == 1900
+    assert total_spend(chatbot_tools.get_expenses()) == 950
+    assert chatbot_tools.set_expense_file(path) == []
+    assert total_spend(chatbot_tools.get_expenses()) == 1900
 
 
 def test_storage_defaults_to_provisional_runtime_path(monkeypatch):

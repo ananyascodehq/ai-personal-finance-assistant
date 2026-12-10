@@ -70,6 +70,35 @@ def test_explicit_tax_basis_determines_whether_tax_is_added(subtotal):
     assert result.expected_amount == Decimal("118.00")
 
 
+@pytest.mark.parametrize(("heading", "subtotal", "tax_lines", "method"), [
+    ("TAX INVOICE", "Subtotal before tax 100.00", ("Tax 18.00",), "tax_exclusive"),
+    ("Tax  Invoice #8132", "Subtotal incl. VAT 118.00", ("VAT 18.00",), "tax_inclusive"),
+    ("Tax Receipt", "Subtotal before tax 100.00", ("Tax", "18.00"), "tax_exclusive"),
+    ("Tax-Bill: A-1042", "Subtotal before tax 100.00", ("Sales tax 18.00",), "tax_exclusive"),
+])
+def test_document_headings_do_not_supply_a_tax_component(heading, subtotal, tax_lines, method):
+    result = verify(heading, subtotal, *tax_lines, "Total INR 118.00")
+    assert (result.status, result.method) == ("consistent", method)
+    assert result.expected_amount == Decimal("118.00")
+    assert [item.amount for item in result.components if item.kind == "tax"] == [Decimal("18.00")]
+    assert result.warnings == []
+
+
+@pytest.mark.parametrize(("tax_lines", "warning"), [
+    (("Tax",), "Total tax has no reliably associated monetary amount."),
+    (("Tax N/A",), "Total tax has an invalid or unclear monetary amount."),
+    (("GST 18.00", "CGST 8.00", "SGST 8.00"), "GST disagrees with its printed breakdown."),
+])
+def test_document_heading_preserves_genuine_tax_uncertainty(tax_lines, warning):
+    result = verify("TAX INVOICE", "Subtotal before tax 100.00", *tax_lines, "Total INR 118.00")
+    assert result.status == "inconclusive"
+    assert result.expected_amount is None
+    assert result.payable_amount == Decimal("118.00")
+    assert set(result.warnings) - {"The tax-exclusive subtotal needs a printed tax amount or a tax exemption."} == {
+        warning,
+    }
+
+
 @pytest.mark.parametrize(("qualifier", "subtotal", "method"), [
     ("VAT included in subtotal", "118.00", "tax_inclusive"),
     ("Subtotal includes VAT", "118.00", "tax_inclusive"),

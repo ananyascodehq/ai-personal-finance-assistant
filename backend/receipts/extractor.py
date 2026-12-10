@@ -443,15 +443,22 @@ def _extract_amount(lines: tuple[OCRLine, ...]) -> tuple[Decimal | None, str | N
         for token in _CURRENCY_TOKEN.finditer(line.text)
     }
     currency_evidence = _resolve_currency_symbols(currency_evidence | currencies)
+    currency = next(iter(currencies), None) if len(currencies) == 1 else None
+    if currency and not re.fullmatch(_CURRENCY, currency, _FLAGS):
+        currency = None
     issues = {issue for _, _, issue in preferred if issue}
     if (
         len(amounts) > 1 or "ambiguous" in issues
         or (amounts and issues) or ("invalid" in issues and len(currency_evidence) > 1)
     ):
-        return None, None, False, ["Final payable amount is ambiguous. Review competing values, separators, or currencies."]
-    currency = next(iter(currencies), None) if len(currencies) == 1 else None
-    if currency and not re.fullmatch(_CURRENCY, currency, _FLAGS):
-        currency = None
+        if not (
+            len(amounts) > 1 and not issues and currency in CURRENCY_MINOR_UNITS
+            and all(_resolve_currency_symbols(tags) == {currency} for _, tags, _ in preferred)
+        ):
+            currency = None
+        return None, currency, is_foreign_currency(currency), [
+            "Final payable amount is ambiguous. Review competing values, separators, or currencies.",
+        ]
     if not amounts:
         if "non-positive" in issues:
             return None, currency, False, ["Final payable amount is zero or negative. Review the transaction type."]

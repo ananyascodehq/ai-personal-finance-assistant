@@ -282,6 +282,57 @@ test("keeps an explicit INR receipt simple even when reference rates are availab
   expect(requests).toEqual([]);
 });
 
+for (const currency of ["INR", "CHF"]) {
+  test(`requires manual amount review when ${currency} is known and the payable is unresolved`, async ({ page }) => {
+    const warning = "Final payable amount is ambiguous. Review competing values, separators, or currencies.";
+    await page.route(processRoute, (route) => route.fulfill({
+      json: {
+        ...extraction, amount: null, currency, foreign_only: currency === "CHF",
+        conversion_enabled: true, warnings: [warning],
+      },
+    }));
+    const submissions = [];
+    await page.route(confirmRoute, (route) => {
+      const body = route.request().postDataJSON();
+      submissions.push(body);
+      return route.fulfill({ status: 201, json: body });
+    });
+
+    await page.goto("/");
+    await page.getByLabel("Receipt image").setInputFiles(grocery);
+    await page.getByRole("button", { name: "Process Receipt" }).click();
+    await expect(page.getByText(warning)).toBeVisible();
+    if (currency === "INR") {
+      await expect(page.getByRole("heading", { name: "Currency conversion" })).toHaveCount(0);
+      await page.getByRole("button", { name: "Change receipt currency" }).click();
+    } else {
+      await expect(page.getByText(/The receipt shows CHF/)).toBeVisible();
+      await expect(page.getByRole("button", { name: "Get reference rate" })).toBeDisabled();
+    }
+    await expect(page.getByLabel("Original currency")).toHaveValue(currency);
+    await expect(page.getByLabel("Original receipt amount")).toHaveValue("");
+    const amount = page.getByLabel("Amount (INR)");
+    const inr = page.getByLabel("I confirm the amount is in INR");
+    const confirm = page.getByRole("button", { name: "Confirm & Add Expense" });
+    await expect(amount).toHaveValue("");
+    for (const invalid of ["", "0.00"]) {
+      await amount.fill(invalid);
+      await inr.check();
+      await confirm.click();
+      await expect(page.getByRole("alert")).toContainText("Enter a positive amount");
+    }
+    await amount.fill("525.00");
+    await confirm.click();
+    await expect(page.getByRole("alert")).toContainText("Confirm that the reviewed amount is in INR");
+    expect(submissions).toEqual([]);
+
+    await inr.check();
+    await confirm.click();
+    await expect(page.getByRole("heading", { name: "Expense added" })).toBeVisible();
+    expect(submissions).toEqual([expect.objectContaining({ amount: "525.00", amount_source: "manual" })]);
+  });
+}
+
 test("automatically converts reviewed foreign fields and discards stale rate responses", async ({ page }) => {
   await page.route(processRoute, (route) => route.fulfill({
     json: {

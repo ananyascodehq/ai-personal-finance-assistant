@@ -41,6 +41,7 @@ _LABEL = re.compile(
     r"^(?:" + "|".join(f"(?P<{key}>{rule[0]})" for key, rule in _RULES.items()) + r")\b",
     re.IGNORECASE,
 )
+_TAX_DOCUMENT_HEADING = re.compile(r"^tax[\s-]+(?:invoice|receipt|bill)\b", re.IGNORECASE)
 _TAX = r"(?:sales tax|tax(?:es)?|GST|VAT)"
 _DISCOUNTS = r"discounts?"
 _FEES = r"(?:fees?|(?:additional )?charges?)"
@@ -102,6 +103,8 @@ def _extract_components(
     unscoped_terms: set[str] = set()
     warnings: list[str] = []
     for index, line in enumerate(lines):
+        if _TAX_DOCUMENT_HEADING.match(line.text):
+            continue
         statement, remaining = _qualifiers(_GENERAL_SCOPE.sub("", line.text))
         if statement and not remaining.rstrip(".!"):
             for qualifier in statement:
