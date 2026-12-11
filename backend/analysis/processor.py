@@ -1,4 +1,5 @@
 import re
+from datetime import datetime
 
 import pandas as pd
 
@@ -92,3 +93,56 @@ def flag_duplicates(df):
             f"({row['Date']}, {row['Category']}, {row['Amount']}) - kept"
         )
     return warnings
+
+DATE_FORMATS = ["%d-%b-%Y", "%Y-%m-%d", "%d/%m/%Y"]
+
+
+def _to_date(value, default_year):
+    """Turn '01-Nov', '01-Nov-2026' or '2026-11-01' into a datetime, else None."""
+    if pd.isna(value):
+        return None
+    text = str(value).strip()
+    if not text:
+        return None
+    for date_format in DATE_FORMATS:
+        try:
+            return datetime.strptime(text, date_format)
+        except ValueError:
+            pass
+    try:  # no year given, like "01-Nov"
+        return datetime.strptime(f"{text}-{default_year}", "%d-%b-%Y")
+    except ValueError:
+        return None
+
+
+def parse_dates(df, default_year=2026):
+    """Convert Date to real dates, adding default_year when it is missing.
+    Rows with unreadable dates are skipped. Returns (clean_df, warnings)."""
+    warnings = []
+    keep_rows = []
+    dates = []
+    for index, raw in df["Date"].items():
+        date = _to_date(raw, default_year)
+        if date is None:
+            shown = "blank" if pd.isna(raw) else repr(raw)
+            warnings.append(f"Row {index + 2}: invalid date {shown} skipped")
+        else:
+            keep_rows.append(index)
+            dates.append(date)
+    clean = df.loc[keep_rows].copy()
+    clean["Date"] = pd.to_datetime(dates)
+    return clean, warnings
+
+
+def load_and_clean(file, default_year=2026):
+    """Load a CSV and run every cleaning step.
+    Returns (clean_df, warnings). Raises InvalidExpenseFile for unusable files."""
+    df = drop_blank_rows(check_columns(load_csv(file)))
+    warnings = flag_duplicates(df)
+    for step in (clean_amount, clean_category):
+        df, found = step(df)
+        warnings += found
+    df, found = parse_dates(df, default_year)
+    warnings += found
+    df = df.sort_values("Date", kind="stable").reset_index(drop=True)
+    return df, warnings
