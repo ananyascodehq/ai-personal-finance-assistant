@@ -53,3 +53,33 @@ def unusual_expenses(df):
             ),
         })
     return results
+
+def spending_on(df, category):
+    """Total spent on one category (case-insensitive). 0.0 if there is none."""
+    wanted = str(category).strip().lower()
+    match = df[df["Category"].astype(str).str.strip().str.lower() == wanted]
+    return float(match["Amount"].sum())
+
+
+def monthly_summary(df):
+    """One entry per month: total, top category and % change vs the previous month."""
+    if df.empty:
+        return []
+    months = df["Date"].dt.strftime("%Y-%m")
+    results = []
+    previous_total = None
+    for month in sorted(months.unique()):
+        rows = df[months == month]
+        total = float(rows["Amount"].sum())
+        top = spend_by_category(rows)
+        change = None
+        if previous_total:
+            change = round((total - previous_total) / previous_total * 100, 1)
+        results.append({
+            "month": month,
+            "total": total,
+            "top_category": next(iter(top)),
+            "change_percent": change,
+        })
+        previous_total = total
+    return results
