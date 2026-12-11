@@ -43,7 +43,7 @@ def unusual_expenses(df):
         amount = float(row["Amount"])
         median = float(medians[index])
         results.append({
-            "date": str(row["Date"]),
+            "date": row["Date"].strftime("%Y-%m-%d") if hasattr(row["Date"], "strftime") else str(row["Date"]),
             "category": row["Category"],
             "amount": amount,
             "description": row["Description"],
