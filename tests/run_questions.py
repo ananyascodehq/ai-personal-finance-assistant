@@ -29,6 +29,22 @@ def numbers(text):
     return {float(n.replace(",", "")) for n in NUMBER.findall(text)}
 
 
+def tool_problems(q, calls):
+    """Was the right tool called with the right arguments?"""
+    if q["tool"] is None:
+        return [f"called {calls[0]['name']}, no tool should be used"] if calls else []
+    named = [c for c in calls if c["name"] == q["tool"]]
+    if not named:
+        called = ", ".join(c["name"] for c in calls) or "no tool"
+        return [f"expected {q['tool']}, got {called}"]
+    problems = []
+    for key, want in q.get("args", {}).items():
+        got = [str(c["args"].get(key, TOOL_DEFAULTS.get(key))).lower() for c in named]
+        if str(want).lower() not in got:
+            problems.append(f"{key}: expected {want}, got {', '.join(got)}")
+    return problems
+
+
 def check(q, messages):
     """Return a list of problems (empty = pass)."""
     problems = []
@@ -37,21 +53,9 @@ def check(q, messages):
     # Curly quotes become straight ones so "isn't" matches "isn’t".
     text = reply.lower().replace(",", "").translate(str.maketrans("“”‘’", "\"\"''"))
 
-    if q["tool"] is None:
-        if calls:
-            problems.append(f"called {calls[0]['name']}, no tool should be used")
-        if "₹" in reply:
-            problems.append("reply has an amount")
-    else:
-        named = [c for c in calls if c["name"] == q["tool"]]
-        if not named:
-            called = ", ".join(c["name"] for c in calls) or "no tool"
-            problems.append(f"expected {q['tool']}, got {called}")
-        else:
-            for key, want in q.get("args", {}).items():
-                got = [str(c["args"].get(key, TOOL_DEFAULTS.get(key))).lower() for c in named]
-                if str(want).lower() not in got:
-                    problems.append(f"{key}: expected {want}, got {', '.join(got)}")
+    problems += tool_problems(q, calls)
+    if q["tool"] is None and "₹" in reply:
+        problems.append("reply has an amount")
 
     for item in q["expect"]:
         options = item if isinstance(item, tuple) else (item,)
