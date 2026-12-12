@@ -22,6 +22,8 @@ DATA = Path(__file__).resolve().parents[2] / "data"
 DOCS_DIR = DATA / "docs"
 STORE_DIR = DATA / "chroma"
 EMBED_MODEL = "nomic-embed-text"
+TOP_K = 4
+MIN_SCORE = 0.6  # finance questions score 0.68+, off-topic ones 0.54 or less
 
 
 def load_chunks(docs_dir=DOCS_DIR):
@@ -47,6 +49,7 @@ def get_store(embeddings=None, store_dir=STORE_DIR):
         collection_name="finance_docs",
         embedding_function=embeddings,
         persist_directory=str(store_dir),
+        collection_configuration={"hnsw": {"space": "cosine"}},  # score = similarity, 1 is identical
     )
 
 
@@ -59,6 +62,17 @@ def build_store(embeddings=None, store_dir=STORE_DIR):
     store.reset_collection()
     store.add_documents(chunks)
     return store
+
+
+def search(question, store=None, k=TOP_K, min_score=MIN_SCORE):
+    """Return up to k (chunk, score) pairs for the question, best first.
+
+    Chunks below min_score are dropped, so an empty list means the
+    documents don't cover the question.
+    """
+    store = store or get_store()
+    hits = store.similarity_search_with_relevance_scores(question, k=k)
+    return [(doc, score) for doc, score in hits if score >= min_score]
 
 
 if __name__ == "__main__":
