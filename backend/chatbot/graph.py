@@ -24,8 +24,8 @@ SYSTEM_PROMPT = (
 ROUTER_PROMPT = (
     "Decide where the user's last message goes. Reply with one word. "
     "expenses: it is about their own spending, categories, totals, or where they can save or cut costs. "
-    "finance: it is a general money question (how something works, what "
-    "something is, how much one should keep)."
+    "finance: anything else, such as a general money question (how something "
+    "works, what something is, how much one should keep) or an unrelated one."
 )
 
 

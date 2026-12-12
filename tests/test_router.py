@@ -24,6 +24,8 @@ QUESTIONS = [
     ("How does the 50/30/20 rule work?", "finance"),
     ("What is a mutual fund SIP?", "finance"),
     ("Should I buy health insurance?", "finance"),
+    ("How do I make dosa?", "finance"),  # off-topic: the finance node says it isn't covered
+    ("Who won the cricket match?", "finance"),
 ]
 
 
