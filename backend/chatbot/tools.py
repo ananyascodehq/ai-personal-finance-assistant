@@ -8,6 +8,7 @@ backend/analysis/metrics.py and do no calculations of their own.
     get_total_spend.invoke({})
 """
 
+import csv
 from pathlib import Path
 
 from langchain_core.tools import tool
@@ -66,6 +67,28 @@ def get_expenses():
     if _expenses is None:
         set_expense_file(DEFAULT_EXPENSE_FILE)
     return _expenses
+
+
+def add_expense(date, category, amount, description=""):
+    """Append one confirmed expense (e.g. from a receipt) to the loaded CSV, then reload it.
+
+    Raises InvalidExpenseFile for a bad amount/category or if no file is loaded.
+    """
+    get_expenses()  # make sure a file is loaded
+    try:
+        amount = float(amount)
+    except (TypeError, ValueError):
+        raise InvalidExpenseFile(f"Amount must be a number, got {amount!r}.")
+    if amount <= 0 or not str(category).strip():
+        raise InvalidExpenseFile("An expense needs a category and an amount above 0.")
+
+    with open(_path, newline="", encoding="utf-8-sig") as f:
+        header = next(csv.reader(f))  # keep the file's own column order
+    row = {"Date": date, "Category": str(category).strip(), "Amount": f"{amount:g}",
+           "Description": description}
+    with open(_path, "a", newline="", encoding="utf-8") as f:
+        csv.DictWriter(f, fieldnames=header).writerow(row)
+    return set_expense_file(_path)
 
 
 @tool

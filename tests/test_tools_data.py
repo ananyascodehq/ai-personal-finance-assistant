@@ -8,7 +8,7 @@ import pytest
 
 from backend.analysis.metrics import spend_by_category, total_spend
 from backend.analysis.processor import InvalidExpenseFile
-from backend.chatbot.tools import get_expenses, set_expense_file
+from backend.chatbot.tools import add_expense, get_expenses, set_expense_file
 
 CLEAN_FILE = "data/test_data/01_nov_clean.csv"
 EMPTY_FILE = "data/test_data/08_empty_only_header.csv"
@@ -51,3 +51,21 @@ def test_bad_file_keeps_previous_data():
     with pytest.raises(InvalidExpenseFile):
         set_expense_file(EMPTY_FILE)
     assert len(get_expenses()) == 45
+
+
+def test_added_expense_appears_in_totals(tmp_path):
+    copy = tmp_path / "expenses.csv"
+    copy.write_bytes(open("data/test_data/01_nov_clean.csv", "rb").read())
+    set_expense_file(copy)
+    before = total_spend(get_expenses())
+    add_expense("20-Nov", "Food", 250, "Receipt: Cafe")
+    assert total_spend(get_expenses()) == before + 250
+    assert spend_by_category(get_expenses())["Food"] >= 250
+
+
+def test_add_expense_rejects_bad_amount(tmp_path):
+    copy = tmp_path / "expenses.csv"
+    copy.write_bytes(open("data/test_data/01_nov_clean.csv", "rb").read())
+    set_expense_file(copy)
+    with pytest.raises(InvalidExpenseFile):
+        add_expense("20-Nov", "Food", "abc")
