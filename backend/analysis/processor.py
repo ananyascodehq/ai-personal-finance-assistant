@@ -144,5 +144,6 @@ def load_and_clean(file, default_year=2026):
         warnings += found
     df, found = parse_dates(df, default_year)
     warnings += found
+    df["Description"] = df["Description"].fillna("").astype(str).str.strip()
     df = df.sort_values("Date", kind="stable").reset_index(drop=True)
     return df, warnings
