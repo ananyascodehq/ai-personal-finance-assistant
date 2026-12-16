@@ -88,11 +88,15 @@ def add_expense(date, category, amount, description=""):
         raise InvalidExpenseFile("An expense needs a category and an amount above 0.")
 
     with open(_path, newline="", encoding="utf-8-sig") as f:
-        header = next(csv.reader(f))  # keep the file's own column order
+        text = f.read()
+    header = next(csv.reader([text.splitlines()[0]]))  # keep the file's own column order
     row = {"Date": date, "Category": str(category).strip(), "Amount": f"{amount:g}",
            "Description": description}
     with open(_path, "a", newline="", encoding="utf-8") as f:
-        csv.DictWriter(f, fieldnames=header).writerow(row)
+        if not text.endswith(("\n", "\r")):
+            f.write("\n")  # otherwise the new row is glued onto the last one
+        # match the file's headers ignoring case and spaces, as check_columns does
+        csv.writer(f).writerow([row.get(name.strip().title(), "") for name in header])
     return set_expense_file(_path)
 
 

@@ -103,3 +103,16 @@ def test_receipt_without_date_is_not_saved(tmp_path):
     with pytest.raises(InvalidExpenseFile, match="valid date"):
         add_receipt(ExtractedReceipt(merchant="Cafe", amount=Decimal("250")))
     assert copy.read_bytes() == open(CLEAN_FILE, "rb").read()
+
+
+@pytest.mark.parametrize("text", [
+    "Date,Category,Amount,Description\n01-Nov,Food,100,a",  # no final newline
+    "date, category ,AMOUNT,description\n01-Nov,Food,100,a\n",
+])
+def test_add_expense_handles_missing_newline_and_header_case(tmp_path, text):
+    copy = tmp_path / "expenses.csv"
+    copy.write_text(text)
+    set_expense_file(copy)
+    add_expense("02-Nov", "Food", 50, "b")
+    assert list(get_expenses()["Amount"]) == [100, 50]
+    assert list(get_expenses()["Description"]) == ["a", "b"]
