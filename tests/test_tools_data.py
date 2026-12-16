@@ -4,11 +4,15 @@ The expected numbers were calculated by hand from the CSV, not taken
 from the functions being tested.
 """
 
+from datetime import date
+from decimal import Decimal
+
 import pytest
 
 from backend.analysis.metrics import spend_by_category, total_spend
-from backend.analysis.processor import InvalidExpenseFile
-from backend.chatbot.tools import add_expense, get_expenses, set_expense_file
+from backend.analysis.processor import InvalidExpenseFile, load_and_clean
+from backend.chatbot.tools import add_expense, add_receipt, get_expenses, set_expense_file
+from backend.receipts.schemas import ExtractedReceipt
 
 CLEAN_FILE = "data/test_data/01_nov_clean.csv"
 EMPTY_FILE = "data/test_data/08_empty_only_header.csv"
@@ -69,3 +73,33 @@ def test_add_expense_rejects_bad_amount(tmp_path):
     set_expense_file(copy)
     with pytest.raises(InvalidExpenseFile):
         add_expense("20-Nov", "Food", "abc")
+
+
+@pytest.mark.parametrize("bad_date", [None, "", "   ", "not a date"])
+def test_add_expense_rejects_missing_or_unreadable_date(tmp_path, bad_date):
+    copy = tmp_path / "expenses.csv"
+    copy.write_bytes(open(CLEAN_FILE, "rb").read())
+    set_expense_file(copy)
+    with pytest.raises(InvalidExpenseFile, match="valid date"):
+        add_expense(bad_date, "Food", 250)
+    assert copy.read_bytes() == open(CLEAN_FILE, "rb").read()
+
+
+def test_confirmed_receipt_is_saved_and_matches_analyze(tmp_path):
+    copy = tmp_path / "expenses.csv"
+    copy.write_bytes(open(CLEAN_FILE, "rb").read())
+    set_expense_file(copy)
+    add_receipt(ExtractedReceipt(
+        merchant="Cafe", date=date(2026, 11, 20), amount=Decimal("250.50"), category="food"
+    ))
+    assert total_spend(get_expenses()) == 55610 + 250.5
+    assert total_spend(load_and_clean(copy)[0]) == 55610 + 250.5
+
+
+def test_receipt_without_date_is_not_saved(tmp_path):
+    copy = tmp_path / "expenses.csv"
+    copy.write_bytes(open(CLEAN_FILE, "rb").read())
+    set_expense_file(copy)
+    with pytest.raises(InvalidExpenseFile, match="valid date"):
+        add_receipt(ExtractedReceipt(merchant="Cafe", amount=Decimal("250")))
+    assert copy.read_bytes() == open(CLEAN_FILE, "rb").read()

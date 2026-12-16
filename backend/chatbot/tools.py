@@ -13,6 +13,7 @@ from pathlib import Path
 
 from langchain_core.tools import tool
 
+from backend.analysis.expenses import receipt_to_row
 from backend.analysis.metrics import (
     highest_category,
     spend_by_category,
@@ -22,6 +23,7 @@ from backend.analysis.metrics import (
 )
 from backend.analysis.processor import (
     InvalidExpenseFile,
+    _to_date,
     check_columns,
     clean_amount,
     clean_category,
@@ -72,9 +74,12 @@ def get_expenses():
 def add_expense(date, category, amount, description=""):
     """Append one confirmed expense (e.g. from a receipt) to the loaded CSV, then reload it.
 
-    Raises InvalidExpenseFile for a bad amount/category or if no file is loaded.
+    Raises InvalidExpenseFile for a bad date/amount/category or if no file is loaded.
     """
     get_expenses()  # make sure a file is loaded
+    # /analyze skips rows with no readable date, so saving one would make the totals differ
+    if _to_date(date, default_year=2026) is None:
+        raise InvalidExpenseFile(f"An expense needs a valid date, got {date!r}.")
     try:
         amount = float(amount)
     except (TypeError, ValueError):
@@ -89,6 +94,12 @@ def add_expense(date, category, amount, description=""):
     with open(_path, "a", newline="", encoding="utf-8") as f:
         csv.DictWriter(f, fieldnames=header).writerow(row)
     return set_expense_file(_path)
+
+
+def add_receipt(receipt):
+    """Save one confirmed receipt (merchant, date, amount, category) as an expense."""
+    row = receipt_to_row(receipt)
+    return add_expense(row["Date"], row["Category"], row["Amount"], row["Description"])
 
 
 @tool
