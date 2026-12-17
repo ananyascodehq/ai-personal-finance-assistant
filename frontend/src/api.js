@@ -19,3 +19,22 @@ export async function sendMessage(message, history) {
   }
   return data
 }
+
+// Makes a CSV the expense data the chatbot answers from; returns { warnings }.
+export async function uploadExpenses(file) {
+  const body = new FormData()
+  body.append('file', file)
+  let response
+  try {
+    response = await fetch('/api/upload', { method: 'POST', body })
+  } catch {
+    throw new Error("Can't reach the server. Is the backend running?")
+  }
+
+  const data = await response.json().catch(() => null)
+  if (!response.ok || !data) {
+    const detail = data?.detail
+    throw new Error(typeof detail === 'string' ? detail : "Can't upload the file. Is the backend running?")
+  }
+  return data
+}

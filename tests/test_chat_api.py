@@ -5,6 +5,7 @@ from fastapi.testclient import TestClient
 from langchain_core.messages import AIMessage
 
 from backend import api
+from backend.chatbot import tools
 from backend.chatbot.llm import LLMConfigError
 
 client = TestClient(api.app)
@@ -24,6 +25,22 @@ class FakeGraph:
 def use(monkeypatch, graph):
     monkeypatch.setattr(api, "get_graph", lambda: graph)
     return graph
+
+
+def test_upload_feeds_the_chat_tools(monkeypatch, tmp_path):
+    for name in ("_expenses", "_warnings", "_path"):
+        monkeypatch.setattr(tools, name, getattr(tools, name))  # restored after the test
+    monkeypatch.setattr(api, "UPLOAD_PATH", tmp_path / "expenses.csv")
+
+    def send(body):
+        return client.post("/api/upload", files={"file": ("mine.csv", body)})
+
+    assert send(b"Date,Category,Amount,Description\n01-Nov,Food,250,lunch\n").status_code == 200
+    assert tools.get_total_spend.invoke({}) == "Total spent: ₹250"
+    for bad in (b"wrong,columns\n1,2\n", b"\xff\xfe\x00"):
+        assert send(bad).status_code == 400
+    assert tools.get_total_spend.invoke({}) == "Total spent: ₹250"  # old data kept
+    assert [p.name for p in tmp_path.iterdir()] == ["expenses.csv"]
 
 
 def test_reply_and_history(monkeypatch):

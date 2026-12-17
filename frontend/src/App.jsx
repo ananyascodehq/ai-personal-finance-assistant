@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import Markdown from 'react-markdown'
-import { sendMessage } from './api.js'
+import { sendMessage, uploadExpenses } from './api.js'
 
 const EXAMPLES = [
   'How much did I spend in total?',
@@ -13,6 +13,8 @@ export default function App() {
   const [input, setInput] = useState('')
   const [pending, setPending] = useState(null) // question waiting for an answer
   const [error, setError] = useState('')
+  const [uploading, setUploading] = useState(false)
+  const [notice, setNotice] = useState('')
   const end = useRef(null)
 
   useEffect(() => {
@@ -21,8 +23,9 @@ export default function App() {
 
   async function ask(question) {
     const message = question.trim()
-    if (!message || pending) return
+    if (!message || pending || uploading) return
     setPending(message)
+    setNotice('')
     setInput('')
     setError('')
     try {
@@ -35,15 +38,38 @@ export default function App() {
     setPending(null)
   }
 
+  async function upload(event) {
+    const file = event.target.files[0]
+    event.target.value = '' // so the same file can be picked again
+    if (!file) return
+    setUploading(true)
+    setNotice('')
+    setError('')
+    try {
+      const { warnings } = await uploadExpenses(file)
+      setHistory([]) // earlier answers were about the old data
+      setNotice([`Now using ${file.name}.`, ...warnings].join(' '))
+    } catch (e) {
+      setError(e.message)
+    }
+    setUploading(false)
+  }
+
   const messages = pending ? [...history, { role: 'user', content: pending }] : history
 
   return (
     <main>
       <header>
         <h1>Finance Assistant</h1>
-        {history.length > 0 && !pending && (
-          <button type="button" onClick={() => { setHistory([]); setError('') }}>New chat</button>
-        )}
+        <div className="actions">
+          {history.length > 0 && !pending && (
+            <button type="button" onClick={() => { setHistory([]); setError('') }}>New chat</button>
+          )}
+          <label className="upload">
+            {uploading ? 'Uploading…' : 'Upload CSV'}
+            <input type="file" accept=".csv,text/csv" onChange={upload} disabled={uploading || !!pending} />
+          </label>
+        </div>
       </header>
 
       <div className="messages" aria-live="polite">
@@ -60,6 +86,7 @@ export default function App() {
             <Markdown>{m.content}</Markdown>
           </div>
         ))}
+        {notice && <p role="status">{notice}</p>}
         {pending && <div className="message assistant"><p>Thinking…</p></div>}
         {error && <p className="error" role="alert">{error}</p>}
         <div ref={end} />
@@ -73,7 +100,7 @@ export default function App() {
           aria-label="Your question"
           autoFocus
         />
-        <button disabled={!!pending || !input.trim()}>Send</button>
+        <button disabled={!!pending || uploading || !input.trim()}>Send</button>
       </form>
     </main>
   )
