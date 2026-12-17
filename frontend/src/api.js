@@ -1,0 +1,21 @@
+// Sends one question to the backend and returns { reply, history }.
+export async function sendMessage(message, history) {
+  let response
+  try {
+    response = await fetch('/api/chat', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ message, history }),
+    })
+  } catch {
+    throw new Error("Can't reach the server. Is the backend running?")
+  }
+
+  const data = await response.json().catch(() => null)
+  if (!response.ok || !data) {
+    const detail = data?.detail
+    // FastAPI validation errors send a list, not a sentence.
+    throw new Error(typeof detail === 'string' ? detail : "Can't get an answer. Is the backend running?")
+  }
+  return data
+}

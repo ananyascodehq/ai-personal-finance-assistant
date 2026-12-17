@@ -6,3 +6,5 @@ notebooks/
 daily_notes.md
 .env
 data/chroma/
+node_modules/
+dist/
