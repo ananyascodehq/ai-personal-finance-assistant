@@ -1,24 +1,25 @@
-"""One server for the app: Sonia's analysis API plus the chat endpoint.
+"""Shared API for spending analysis, chat and receipt processing.
 
 Run:  python -m uvicorn backend.api:app --reload
 """
 
 import logging
 from functools import lru_cache
-from pathlib import Path
 from typing import Literal
 
 from fastapi import File, HTTPException, UploadFile
 from pydantic import BaseModel
 
 from backend.analysis.api import app
+from backend.analysis.analyze import analyze_expenses
 from backend.analysis.processor import InvalidExpenseFile
 from backend.chatbot.graph import build_graph
 from backend.chatbot.llm import LLMConfigError
-from backend.chatbot.tools import set_expense_file
+from backend.expense_storage import ExpenseStorageError, read_expenses, replace_expenses
+from backend.receipts.router import router as receipt_router
 
-# shortcut: one shared file for one local user, default data again after a restart; per-user storage if hosted
-UPLOAD_PATH = Path("data/uploads/expenses.csv")
+app.include_router(receipt_router)
+
 MAX_UPLOAD_BYTES = 5 * 1024 * 1024
 
 
@@ -65,17 +66,26 @@ def upload(file: UploadFile = File(...)):
     if len(content) > MAX_UPLOAD_BYTES:
         raise HTTPException(status_code=413, detail="The file is larger than 5 MB.")
 
-    UPLOAD_PATH.parent.mkdir(parents=True, exist_ok=True)
-    pending = UPLOAD_PATH.with_suffix(".tmp")
-    pending.write_bytes(content)
     try:
-        set_expense_file(pending)  # validate before replacing the current file
-        pending.replace(UPLOAD_PATH)
-        warnings = set_expense_file(UPLOAD_PATH)
+        warnings = replace_expenses(content)
     except InvalidExpenseFile as error:
         raise HTTPException(status_code=400, detail=str(error))
     except UnicodeDecodeError:
         raise HTTPException(status_code=400, detail="The file is not a readable CSV.")
-    finally:
-        pending.unlink(missing_ok=True)
+    except ExpenseStorageError:
+        raise HTTPException(status_code=503, detail="The expense file could not be replaced. Try again.") from None
     return {"warnings": warnings}
+
+
+@app.get("/api/expenses/analysis")
+def active_analysis():
+    """Analyze the same active CSV used by the chatbot and receipts."""
+    try:
+        df, warnings = read_expenses()
+        return analyze_expenses(df, warnings)
+    except InvalidExpenseFile as error:
+        raise HTTPException(status_code=400, detail=str(error)) from None
+    except UnicodeDecodeError:
+        raise HTTPException(status_code=400, detail="The file is not a readable CSV.") from None
+    except (ExpenseStorageError, OSError):
+        raise HTTPException(status_code=503, detail="The expense file could not be read. Try again.") from None

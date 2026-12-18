@@ -3,7 +3,7 @@
 Run from the project folder:
     .\\venv\\Scripts\\python.exe -m backend.chatbot.chat [expenses.csv]
 
-Without a CSV it uses the default expense file.
+Without a CSV it uses the configured active expense file.
 
 Type a question and press Enter. Type exit to stop.
 """
@@ -14,12 +14,12 @@ import logging
 from backend.chatbot.graph import build_graph
 from backend.analysis.processor import InvalidExpenseFile
 from backend.chatbot.llm import LLMConfigError
-from backend.chatbot.tools import DEFAULT_EXPENSE_FILE, set_expense_file
+from backend.chatbot.tools import set_expense_file
 
 
 def main():
     parser = argparse.ArgumentParser(description="Chat about your expenses.")
-    parser.add_argument("csv", nargs="?", default=DEFAULT_EXPENSE_FILE, help="expense CSV file")
+    parser.add_argument("csv", nargs="?", help="expense CSV file")
     args = parser.parse_args()
 
     # Show our own log lines ("Groq ready", fallback warnings), but hide
