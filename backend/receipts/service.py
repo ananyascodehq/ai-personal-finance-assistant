@@ -1,5 +1,6 @@
 """Run the receipt image, OCR, extraction, and category workflow in memory."""
 
+import logging
 from os import PathLike
 from typing import Protocol
 
@@ -7,9 +8,12 @@ from PIL import Image
 
 from .categorizer import suggest_category
 from .extractor import extract_receipt
+from .financial_verifier import verify_financial_consistency
 from .image_processor import load_receipt_image, preprocess_receipt_image
 from .ocr_engine import OCRResult, ReceiptOCREngine
-from .schemas import ExtractedReceipt
+from .schemas import ExtractedReceipt, FinancialVerification
+
+_logger = logging.getLogger(__name__)
 
 
 class _Recognizer(Protocol):
@@ -35,4 +39,16 @@ class ReceiptProcessingService:
             ocr = self._ocr.recognize(prepared)
         receipt = extract_receipt(ocr, day_first=self._day_first)
         receipt.category = suggest_category(receipt.merchant, receipt.raw_text)
+        try:
+            receipt.financial_verification = verify_financial_consistency(ocr, receipt)
+        except Exception:
+            receipt.financial_verification = FinancialVerification(
+                currency=receipt.currency,
+                payable_amount=receipt.amount,
+                explanation="Financial verification could not complete. Review the receipt manually.",
+            )
+        else:
+            return receipt
+        # Report the event outside the exception handler without receipt data or exception details.
+        _logger.error("Receipt financial verification failed.")
         return receipt

@@ -5,7 +5,15 @@ __pycache__/
 notebooks/
 daily_notes.md
 .env
+.env.*
+!.env.example
 data/chroma/
 node_modules/
 dist/
 data/uploads/
+
+/data/runtime/*.csv
+/data/runtime/.receipt-expenses-*.tmp
+/frontend/playwright-report/
+/frontend/test-results/
+/frontend/.npm-cache/

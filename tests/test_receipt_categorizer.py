@@ -52,3 +52,19 @@ def test_empty_generic_and_partial_word_evidence_uses_uncategorized(merchant, it
 
 def test_generic_merchant_does_not_override_specific_items():
     assert suggest_category("Sunshine Market", "PARKING fee\nPayment: card") == "Travel"
+
+
+@pytest.mark.parametrize(("merchant", "item", "expected"), [
+    ("Unfamiliar merchant", "Croissant and yoghurt", "Food"),
+    ("Unfamiliar merchant", "Airport shuttle", "Travel"),
+    ("Unfamiliar merchant", "Ceramic dinner plates", "Shopping"),
+    ("Unfamiliar merchant", "Phone case", "Shopping"),
+    ("Unfamiliar merchant", "Household gas bill", "Bills"),
+    ("Unfamiliar merchant", "Museum admission", "Entertainment"),
+    ("Unfamiliar merchant", "Physiotherapy session", "Health"),
+    ("Homewares boutique", "Coffee for staff", "Shopping"),
+    ("Unfamiliar merchant", "Croissant\nFerry ticket", "Uncategorized"),
+    ("Generic Shop", "Phone: 9876543210\nTotal 50.00", "Uncategorized"),
+])
+def test_general_category_vocabulary_and_phrase_boundaries(merchant, item, expected):
+    assert suggest_category(merchant, item) == expected

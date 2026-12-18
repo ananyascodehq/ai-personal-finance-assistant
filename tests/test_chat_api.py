@@ -28,9 +28,7 @@ def use(monkeypatch, graph):
 
 
 def test_upload_feeds_the_chat_tools(monkeypatch, tmp_path):
-    for name in ("_expenses", "_warnings", "_path"):
-        monkeypatch.setattr(tools, name, getattr(tools, name))  # restored after the test
-    monkeypatch.setattr(api, "UPLOAD_PATH", tmp_path / "expenses.csv")
+    monkeypatch.setenv("EXPENSE_CSV_PATH", str(tmp_path / "expenses.csv"))
 
     def send(body):
         return client.post("/api/upload", files={"file": ("mine.csv", body)})

@@ -8,12 +8,12 @@ from backend.analysis.processor import (
 )
 
 
-def receipt_to_row(receipt):
+def receipt_to_row(receipt, *, exact_amount=False):
     """Turn a confirmed receipt (merchant, date, amount, category) into an expense row."""
     return {
         "Date": receipt.date.isoformat() if receipt.date else None,
         "Category": receipt.category or "Uncategorized",
-        "Amount": float(receipt.amount) if receipt.amount is not None else None,
+        "Amount": receipt.amount if exact_amount or receipt.amount is None else float(receipt.amount),
         "Description": receipt.merchant or "",
     }
 

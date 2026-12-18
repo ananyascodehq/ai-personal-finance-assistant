@@ -1,5 +1,6 @@
 import re
 from datetime import datetime
+from math import fsum, isfinite
 
 import pandas as pd
 
@@ -13,7 +14,7 @@ class InvalidExpenseFile(ValueError):
 def load_csv(file):
     """Read a CSV (file path or uploaded file) into a DataFrame."""
     try:
-        return pd.read_csv(file)
+        return pd.read_csv(file, dtype=str, keep_default_na=False, na_values=[""])
     except pd.errors.EmptyDataError:
         raise InvalidExpenseFile("The file is empty.")
     except pd.errors.ParserError as error:
@@ -34,10 +35,17 @@ def _to_number(value):
     """Turn '1,250' or 'Rs 400' into a number. Returns None if impossible."""
     if pd.isna(value):
         return None
-    # keep only digits, dots and minus signs (removes commas, Rs, currency symbols)
-    text = re.sub(r"[^\d.\-]", "", str(value)).lstrip(".")
+    text = str(value).strip()
+    text = re.sub(r"^(?:Rs\.?|INR|[₹$€£])\s*|\s*(?:Rs\.?|INR|[₹$€£])$", "", text, flags=re.IGNORECASE)
+    if "," in text:
+        if not re.fullmatch(r"[+-]?(?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]{1,2}(?:,[0-9]{2})+,[0-9]{3})(?:\.[0-9]*)?(?:[eE][+-]?[0-9]+)?", text):
+            return None
+        text = text.replace(",", "")
+    if not re.fullmatch(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?", text):
+        return None
     try:
-        return float(text)
+        number = float(text)
+        return number if isfinite(number) else None
     except ValueError:
         return None
 
@@ -144,6 +152,13 @@ def load_and_clean(file, default_year=2026):
         warnings += found
     df, found = parse_dates(df, default_year)
     warnings += found
+    if not df.empty:
+        try:
+            total = fsum(df["Amount"])
+        except OverflowError:
+            raise InvalidExpenseFile("Expense amounts exceed the supported analysis range.") from None
+        if not isfinite(total) or not isfinite(total / float(df["Amount"].min()) * 100):
+            raise InvalidExpenseFile("Expense amounts exceed the supported analysis range.")
     df["Description"] = df["Description"].fillna("").astype(str).str.strip()
     df = df.sort_values("Date", kind="stable").reset_index(drop=True)
     return df, warnings
