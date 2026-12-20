@@ -1,6 +1,6 @@
 # Spending Insights (analysis module)
 
-This module is the analysis engine behind the AI Personal Finance Assistant. It reads an expense CSV, cleans it, calculates the numbers, finds unusual expenses and writes plain-English observations. The dashboard page and the chatbot both use its results.
+This is the analysis engine behind the AI Personal Finance Assistant Project. It reads an expense CSV, cleans it, calculates the numbers, finds unusual expenses and other observations. The dashboard page and the chatbot both use its results.
 
 ```
 CSV  ->  load_and_clean  ->  metrics + insights  ->  analyze_expenses  ->  /analyze  ->  dashboard page
@@ -119,7 +119,7 @@ The dashboard also sends each uploaded file to `/api/upload` (added by the chatb
 ## Tests
 
 ```
-python -m pytest tests\test_processor.py tests\test_clean_amount.py tests\test_clean_category.py tests\test_metrics.py tests\test_load_and_clean.py tests\test_spending_monthly.py tests\test_all_files.py tests\test_insights.py tests\test_analyze.py tests\test_api.py tests\test_expenses.py tests\test_dashboard.py
+python -m pytest tests\test_processor.py tests\test_clean_amount.py tests\test_clean_category.py tests\test_metrics.py tests\test_load_and_clean.py tests\test_spending_monthly.py tests\test_all_files.py tests\test_insights.py tests\test_analyze.py tests\test_api.py tests\test_expenses.py tests\test_dashboard.py tests\test_end_to_end.py
 ```
 
 The tests run against the CSV files in `data/test_data/`:
@@ -134,7 +134,7 @@ The tests run against the CSV files in `data/test_data/`:
 | `11` to `13` | Wrong column names, a missing column, shuffled column order |
 | `14_full_year_large.csv` | A full year of data |
 
-One test (`test_all_files.py`) runs every file through the whole pipeline and checks that the result is valid JSON.
+One test (`test_all_files.py`) runs every file through the whole pipeline and checks that the result is valid JSON. Another (`test_end_to_end.py`) adds a receipt and checks that the chatbot and the dashboard agree on the total.
 
 ## Design choices and limits
 
