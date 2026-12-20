@@ -1,11 +1,18 @@
+from pathlib import Path
+
 from fastapi import FastAPI, File, HTTPException, UploadFile
+from fastapi.responses import FileResponse
 
 from backend.analysis.analyze import analyze_file
 from backend.analysis.processor import InvalidExpenseFile
 
 app = FastAPI(title="Spending Insights API")
+DASHBOARD_PAGE = Path(__file__).with_name("dashboard.html")
 
-
+@app.get("/dashboard", include_in_schema=False)
+def dashboard():
+    """The dashboard page: upload a CSV and see the analysis."""
+    return FileResponse(DASHBOARD_PAGE)
 @app.get("/health")
 def health():
     return {"status": "ok"}
