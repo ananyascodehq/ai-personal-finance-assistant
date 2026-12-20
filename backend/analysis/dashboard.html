@@ -1,0 +1,340 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Spending Insights</title>
+<style>
+  :root {
+    --bg: #f6f7fb; --card: #ffffff; --text: #1f2430; --muted: #6b7385;
+    --line: #e5e8f0; --accent: #4f46e5; --bad: #b42318; --badbg: #fef3f2;
+    --warn: #8a5a00; --warnbg: #fff7e0;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #12141c; --card: #1b1e29; --text: #e8eaf2; --muted: #9aa2b8;
+      --line: #2b3040; --accent: #8b85ff; --bad: #ff8a80; --badbg: #3a1f1f;
+      --warn: #f5c76a; --warnbg: #3a2f14;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--text);
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, Arial, sans-serif;
+    line-height: 1.5;
+  }
+  .wrap { max-width: 980px; margin: 0 auto; padding: 28px 18px 60px; }
+  h1 { font-size: 26px; margin: 0 0 4px; }
+  h2 { font-size: 16px; margin: 0 0 12px; }
+  .sub { color: var(--muted); margin: 0 0 22px; }
+  .card {
+    background: var(--card); border: 1px solid var(--line);
+    border-radius: 14px; padding: 18px; margin-bottom: 16px;
+  }
+  .upload { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; }
+  input[type=file] { flex: 1 1 240px; color: var(--text); }
+  button {
+    background: var(--accent); color: #fff; border: 0; border-radius: 10px;
+    padding: 10px 18px; font-size: 15px; cursor: pointer;
+  }
+  button:disabled { opacity: .55; cursor: default; }
+  .hint { color: var(--muted); font-size: 13px; margin-top: 8px; }
+  .error {
+    background: var(--badbg); color: var(--bad); border-radius: 10px;
+    padding: 10px 14px; margin-top: 12px;
+  }
+  .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; margin-bottom: 16px; }
+  .stat { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 16px; }
+  .stat .label { color: var(--muted); font-size: 13px; }
+  .stat .value { font-size: 24px; font-weight: 650; margin-top: 2px; word-break: break-word; }
+  .stat .note { color: var(--muted); font-size: 13px; }
+  .split { display: grid; grid-template-columns: minmax(220px, 280px) 1fr; gap: 20px; align-items: center; }
+  @media (max-width: 640px) { .split { grid-template-columns: 1fr; } }
+  svg.donut { width: 100%; max-width: 280px; height: auto; display: block; margin: 0 auto; }
+  .legend { list-style: none; padding: 0; margin: 0; }
+  .legend li { display: flex; align-items: center; gap: 10px; padding: 6px 0; border-bottom: 1px solid var(--line); }
+  .legend li:last-child { border-bottom: 0; }
+  .dot { width: 12px; height: 12px; border-radius: 50%; flex: none; }
+  .legend .name { flex: 1; }
+  .legend .amt { font-variant-numeric: tabular-nums; }
+  .legend .pct { color: var(--muted); width: 52px; text-align: right; font-variant-numeric: tabular-nums; }
+  .scroll { overflow-x: auto; }
+  table { width: 100%; border-collapse: collapse; font-size: 14px; }
+  th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+  td.wrap-cell { white-space: normal; }
+  th { color: var(--muted); font-weight: 600; font-size: 13px; }
+  td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+  .up { color: var(--bad); }
+  .down { color: #12805c; }
+  .insights { margin: 0; padding-left: 20px; }
+  .insights li { margin: 6px 0; }
+  .empty { color: var(--muted); }
+  .warnbox { background: var(--warnbg); color: var(--warn); border-radius: 10px; padding: 10px 14px; }
+  .warnbox ul { margin: 6px 0 0; padding-left: 20px; }
+  details summary { cursor: pointer; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>Spending Insights</h1>
+  <p class="sub">Upload an expense CSV (Date, Category, Amount, Description) to see your spending summary.</p>
+
+  <div class="card">
+    <div class="upload">
+      <input type="file" id="file" accept=".csv,text/csv">
+      <button id="go" type="button">Analyze</button>
+    </div>
+    <div class="hint">Dates without a year (like 01-Nov) are read as 2026.</div>
+    <div id="error" class="error" hidden></div>
+  </div>
+
+  <div id="results" hidden>
+    <div class="stats">
+      <div class="stat"><div class="label">Total spending</div><div class="value" id="total"></div><div class="note" id="count"></div></div>
+      <div class="stat"><div class="label">Highest category</div><div class="value" id="top"></div><div class="note" id="topnote"></div></div>
+      <div class="stat"><div class="label">Period</div><div class="value" id="period" style="font-size:18px"></div><div class="note" id="months"></div></div>
+    </div>
+
+    <div class="card">
+      <h2>Spending by category</h2>
+      <div class="split">
+        <div id="chart"></div>
+        <ul class="legend" id="legend"></ul>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>Insights</h2>
+      <ul class="insights" id="insights"></ul>
+    </div>
+
+    <div class="card">
+      <h2>Monthly summary</h2>
+      <div class="scroll"><table id="monthly"></table></div>
+    </div>
+
+    <div class="card">
+      <h2>Unusually high expenses</h2>
+      <div id="unusual"></div>
+    </div>
+
+    <div class="card" id="warncard" hidden>
+      <details>
+        <summary><strong id="warnsummary"></strong></summary>
+        <div class="warnbox"><ul id="warnlist"></ul></div>
+      </details>
+    </div>
+  </div>
+</div>
+
+<script>
+(function () {
+  var COLORS = ["#4f46e5", "#0ea5e9", "#10b981", "#f59e0b", "#ef4444", "#8b5cf6", "#ec4899", "#64748b"];
+  var NS = "http://www.w3.org/2000/svg";
+
+  function $(id) { return document.getElementById(id); }
+  function money(n) {
+    return "\u20B9" + Number(n).toLocaleString("en-IN", { maximumFractionDigits: 0 });
+  }
+  function el(tag, text, cls) {
+    var node = document.createElement(tag);
+    if (text !== undefined && text !== null) node.textContent = text;
+    if (cls) node.className = cls;
+    return node;
+  }
+  function clear(node) { while (node.firstChild) node.removeChild(node.firstChild); }
+  function monthLabel(m) {
+    var parts = m.split("-");
+    var names = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    return names[parseInt(parts[1], 10) - 1] + " " + parts[0];
+  }
+  function showError(message) {
+    var box = $("error");
+    box.textContent = message;
+    box.hidden = false;
+    $("results").hidden = true;
+  }
+
+  function drawDonut(entries, total) {
+    var svg = document.createElementNS(NS, "svg");
+    svg.setAttribute("viewBox", "0 0 200 200");
+    svg.setAttribute("class", "donut");
+    var r = 70, c = 2 * Math.PI * r, offset = 0;
+    entries.forEach(function (entry, i) {
+      var len = entry[1] / total * c;
+      var ring = document.createElementNS(NS, "circle");
+      ring.setAttribute("cx", 100); ring.setAttribute("cy", 100); ring.setAttribute("r", r);
+      ring.setAttribute("fill", "none");
+      ring.setAttribute("stroke", COLORS[i % COLORS.length]);
+      ring.setAttribute("stroke-width", 32);
+      ring.setAttribute("stroke-dasharray", len + " " + (c - len));
+      ring.setAttribute("stroke-dashoffset", -offset);
+      ring.setAttribute("transform", "rotate(-90 100 100)");
+      svg.appendChild(ring);
+      offset += len;
+    });
+    var label = document.createElementNS(NS, "text");
+    label.setAttribute("x", 100); label.setAttribute("y", 96);
+    label.setAttribute("text-anchor", "middle");
+    label.setAttribute("fill", "currentColor");
+    label.setAttribute("font-size", 12);
+    label.textContent = "Total";
+    svg.appendChild(label);
+    var value = document.createElementNS(NS, "text");
+    value.setAttribute("x", 100); value.setAttribute("y", 116);
+    value.setAttribute("text-anchor", "middle");
+    value.setAttribute("fill", "currentColor");
+    value.setAttribute("font-size", 16);
+    value.setAttribute("font-weight", 700);
+    value.textContent = money(total);
+    svg.appendChild(value);
+    return svg;
+  }
+
+  function render(data) {
+    $("error").hidden = true;
+    $("results").hidden = false;
+
+    $("total").textContent = money(data.total);
+    $("count").textContent = data.transactions + " transactions";
+
+    var top = data.highest_category;
+    if (top.categories.length) {
+      $("top").textContent = top.categories.join(" & ");
+      $("topnote").textContent = top.categories.length > 1
+        ? "tied at " + money(top.amount) + " each"
+        : money(top.amount) + " (" + top.percent + "% of spending)";
+    } else {
+      $("top").textContent = "-";
+      $("topnote").textContent = "";
+    }
+
+    var range = data.date_range;
+    $("period").textContent = range.start ? range.start + " to " + range.end : "-";
+    $("months").textContent = data.monthly_summary.length + (data.monthly_summary.length === 1 ? " month" : " months");
+
+    var entries = Object.keys(data.by_category).map(function (k) { return [k, data.by_category[k]]; });
+    var chart = $("chart"), legend = $("legend");
+    clear(chart); clear(legend);
+    if (entries.length) {
+      chart.appendChild(drawDonut(entries, data.total));
+      entries.forEach(function (entry, i) {
+        var li = el("li");
+        var dot = el("span", null, "dot");
+        dot.style.background = COLORS[i % COLORS.length];
+        li.appendChild(dot);
+        li.appendChild(el("span", entry[0], "name"));
+        li.appendChild(el("span", money(entry[1]), "amt"));
+        li.appendChild(el("span", (entry[1] / data.total * 100).toFixed(1) + "%", "pct"));
+        legend.appendChild(li);
+      });
+    } else {
+      chart.appendChild(el("p", "No valid expenses found.", "empty"));
+    }
+
+    var insights = $("insights");
+    clear(insights);
+    data.insights.forEach(function (text) { insights.appendChild(el("li", text)); });
+
+    var monthly = $("monthly");
+    clear(monthly);
+    if (data.monthly_summary.length) {
+      var head = el("tr");
+      ["Month", "Total", "Top category", "Change"].forEach(function (h, i) {
+        head.appendChild(el("th", h, i === 1 || i === 3 ? "num" : ""));
+      });
+      monthly.appendChild(head);
+      data.monthly_summary.forEach(function (m) {
+        var row = el("tr");
+        row.appendChild(el("td", monthLabel(m.month)));
+        row.appendChild(el("td", money(m.total), "num"));
+        row.appendChild(el("td", m.top_category));
+        var change = m.change_percent;
+        var cell = el("td", change === null ? "-" : (change > 0 ? "+" : "") + change + "%", "num");
+        if (change !== null) cell.className += change > 0 ? " up" : " down";
+        row.appendChild(cell);
+        monthly.appendChild(row);
+      });
+    }
+
+    var unusual = $("unusual");
+    clear(unusual);
+    if (data.unusual_expenses.length) {
+      var wrap = el("div", null, "scroll");
+      var table = el("table");
+      var uh = el("tr");
+      ["Date", "Category", "Description", "Amount", "Why it was flagged"].forEach(function (h, i) {
+        uh.appendChild(el("th", h, i === 3 ? "num" : ""));
+      });
+      table.appendChild(uh);
+      data.unusual_expenses.forEach(function (u) {
+        var row = el("tr");
+        row.appendChild(el("td", u.date));
+        row.appendChild(el("td", u.category));
+        row.appendChild(el("td", u.description || "-"));
+        row.appendChild(el("td", money(u.amount), "num"));
+        row.appendChild(el("td", u.reason, "wrap-cell"));
+        table.appendChild(row);
+      });
+      wrap.appendChild(table);
+      unusual.appendChild(wrap);
+    } else {
+      unusual.appendChild(el("p", "Nothing unusual found.", "empty"));
+    }
+
+    var warnCard = $("warncard"), warnList = $("warnlist");
+    clear(warnList);
+    if (data.warnings.length) {
+      $("warnsummary").textContent = data.warnings.length + (data.warnings.length === 1 ? " row was skipped or fixed" : " rows were skipped or fixed");
+      data.warnings.forEach(function (w) { warnList.appendChild(el("li", w)); });
+      warnCard.hidden = false;
+    } else {
+      warnCard.hidden = true;
+    }
+  }
+
+  function post(url, file) {
+    var body = new FormData();
+    body.append("file", file);
+    return fetch(url, { method: "POST", body: body });
+  }
+  function detailOf(json) {
+    var detail = json && json.detail;
+    return typeof detail === "string" ? detail : "That file could not be analyzed.";
+  }
+
+  $("go").addEventListener("click", function () {
+    var file = $("file").files[0];
+    if (!file) { showError("Choose a CSV file first."); return; }
+    var button = $("go");
+    button.disabled = true;
+    button.textContent = "Analyzing...";
+
+    // Step 1: share the file with the chatbot (skipped if this server has no chat endpoint).
+    post("/api/upload", file)
+      .then(function (shared) {
+        if (shared.ok || shared.status === 404) return true;
+        return shared.json().catch(function () { return null; }).then(function (json) {
+          showError(detailOf(json));
+          return false;
+        });
+      })
+      .then(function (go) {
+        if (!go) return;
+        // Step 2: analyze the same file for this page.
+        return post("/analyze", file)
+          .then(function (response) {
+            return response.json().then(function (json) { return { ok: response.ok, json: json }; });
+          })
+          .then(function (result) {
+            if (result.ok) render(result.json); else showError(detailOf(result.json));
+          });
+      })
+      .catch(function () { showError("Could not reach the server. Is it running?"); })
+      .then(function () { button.disabled = false; button.textContent = "Analyze"; });
+  });
+})();
+</script>
+</body>
+</html>
