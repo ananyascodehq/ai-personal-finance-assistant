@@ -1,7 +1,12 @@
 import pytest
 
-from backend import expense_storage
+from backend import api, expense_storage
 from backend.receipts import storage as receipt_storage
+
+
+@pytest.fixture(autouse=True)
+def fresh_rate_limits():
+    api._hits.clear()
 
 
 @pytest.fixture(autouse=True)

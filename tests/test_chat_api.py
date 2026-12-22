@@ -67,3 +67,26 @@ def test_model_errors(monkeypatch, error, status):
     response = client.post("/api/chat", json={"message": "hi"})
     assert response.status_code == status
     assert "secret" not in response.text
+
+
+def test_chat_is_rate_limited(monkeypatch):
+    use(monkeypatch, FakeGraph())
+    codes = [client.post("/api/chat", json={"message": "hi"}).status_code for _ in range(api.CHAT_PER_MINUTE + 1)]
+    assert codes[:-1] == [200] * api.CHAT_PER_MINUTE
+    assert codes[-1] == 429
+
+
+def test_upload_is_rate_limited():
+    codes = [client.post("/api/upload", files={"file": ("a.csv", b"x")}).status_code
+             for _ in range(api.UPLOAD_PER_MINUTE + 1)]
+    assert codes[-1] == 429 and 429 not in codes[:-1]
+
+
+def test_long_message_is_rejected_and_old_history_trimmed(monkeypatch):
+    graph = use(monkeypatch, FakeGraph())
+    too_long = {"message": "x" * (api.MAX_MESSAGE_CHARS + 1)}
+    assert client.post("/api/chat", json=too_long).status_code == 400
+
+    old = [{"role": "user", "content": str(i)} for i in range(api.MAX_HISTORY_TURNS + 10)]
+    client.post("/api/chat", json={"message": "now", "history": old})
+    assert len(graph.seen) == api.MAX_HISTORY_TURNS + 1  # trimmed history plus the new question
