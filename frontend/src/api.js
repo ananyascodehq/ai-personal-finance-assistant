@@ -28,13 +28,17 @@ export async function uploadExpenses(file) {
   try {
     response = await fetch('/api/upload', { method: 'POST', body })
   } catch {
-    throw new Error("Can't reach the server. Is the backend running?")
+    const error = new Error("Can't reach the server. Is the backend running?")
+    error.uncertain = true
+    throw error
   }
 
   const data = await response.json().catch(() => null)
   if (!response.ok || !data) {
     const detail = data?.detail
-    throw new Error(typeof detail === 'string' ? detail : "Can't upload the file. Is the backend running?")
+    const error = new Error(typeof detail === 'string' ? detail : "Can't upload the file. Is the backend running?")
+    error.uncertain = response.ok || !data
+    throw error
   }
   return data
 }

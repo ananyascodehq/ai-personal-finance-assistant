@@ -38,3 +38,12 @@ def test_zero_is_skipped_but_decimals_and_large_values_stay():
     assert len(df) == 3
     assert len(warnings) == 1
     assert 0.5 in list(df["Amount"])
+
+def test_grouping_commas_do_not_change_invalid_amounts():
+    from backend.analysis.processor import _to_number
+
+    assert _to_number("1,234,567.89") == 1234567.89
+    assert _to_number("12,34,567.89") == 1234567.89
+    assert _to_number("1,23") is None
+    assert _to_number("1e2,3") is None
+    assert _to_number("1.2,3") is None

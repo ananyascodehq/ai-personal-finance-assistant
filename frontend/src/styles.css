@@ -1,20 +1,29 @@
 :root { color-scheme: light dark; font-family: system-ui, sans-serif; }
 body { margin: 0; }
-main { max-width: 720px; margin: 0 auto; height: 100dvh; display: flex; flex-direction: column; padding: 0 16px; box-sizing: border-box; }
-header { display: flex; justify-content: space-between; align-items: center; }
-h1 { font-size: 1.25rem; }
-button, input { font: inherit; padding: 8px 14px; border-radius: 8px; border: 1px solid GrayText; }
-button { cursor: pointer; }
-button:disabled { cursor: default; opacity: 0.5; }
+.app-shell { max-width: 720px; margin: 0 auto; min-height: 100dvh; display: flex; flex-direction: column; padding: 0 16px; box-sizing: border-box; }
+.app-shell:not(.app-shell-wide) { height: 100dvh; }
+.app-shell-wide { max-width: 66rem; padding-bottom: 24px; }
+.app-header { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
+.app-header h1 { font-size: 1.25rem; }
+.app-header button, .module-navigation button, .chat-panel button, .chat-panel input { font: inherit; padding: 8px 14px; border-radius: 8px; border: 1px solid GrayText; }
+.app-header button, .module-navigation button, .chat-panel button { cursor: pointer; }
+.app-header button:disabled, .module-navigation button:disabled, .chat-panel button:disabled { cursor: default; opacity: 0.5; }
+.module-navigation { display: flex; gap: 8px; padding: 8px 0 12px; border-bottom: 1px solid rgb(128 128 128 / 0.3); }
+.module-navigation button[aria-pressed="true"] { background: #2563eb; border-color: #2563eb; color: #fff; }
+.app-notice { margin: 10px 0; overflow-wrap: anywhere; }
+.chat-panel:not([hidden]) { display: flex; flex-direction: column; flex: 1; min-height: 0; }
+.receipt-panel { padding-top: 12px; }
+.module-title { font-size: 1.25rem; margin: 0 0 12px; }
 .messages { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; }
 .empty { margin: auto; display: flex; flex-direction: column; gap: 8px; text-align: center; }
 .message { max-width: 85%; padding: 0 14px; border-radius: 12px; overflow-wrap: anywhere; }
 .message.user { align-self: flex-end; background: #2563eb; color: #fff; }
 .message.assistant { align-self: flex-start; background: rgb(128 128 128 / 0.18); }
 .error { color: #dc2626; }
-form { display: flex; gap: 8px; padding: 12px 0; }
-input { flex: 1; min-width: 0; }
+.chat-form { display: flex; gap: 8px; padding: 12px 0; }
+.chat-form input { flex: 1; min-width: 0; }
 .actions { display: flex; gap: 8px; align-items: center; }
 .upload { position: relative; cursor: pointer; padding: 8px 14px; border-radius: 8px; border: 1px solid GrayText; }
 .upload input { position: absolute; inset: 0; opacity: 0; cursor: pointer; }
 .upload:focus-within { outline: 2px solid #2563eb; }
+.upload:has(input:disabled) { cursor: default; opacity: 0.5; }
