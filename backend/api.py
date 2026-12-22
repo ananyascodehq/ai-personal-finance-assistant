@@ -4,11 +4,13 @@ Run:  python -m uvicorn backend.api:app --reload
 """
 
 import logging
+import time
+from collections import defaultdict, deque
 from functools import lru_cache
 from typing import Literal
 
-from fastapi import File, HTTPException, UploadFile
-from pydantic import BaseModel
+from fastapi import Depends, File, HTTPException, Request, UploadFile
+from pydantic import BaseModel, Field
 
 from backend.analysis.api import app
 from backend.analysis.analyze import analyze_expenses
@@ -21,11 +23,35 @@ from backend.receipts.router import router as receipt_router
 app.include_router(receipt_router)
 
 MAX_UPLOAD_BYTES = 5 * 1024 * 1024
+MAX_MESSAGE_CHARS = 2000
+MAX_HISTORY_TURNS = 20  # the router reads the last 4; older turns only cost tokens
+CHAT_PER_MINUTE = 20  # each question costs about 3 Groq requests of a 100/day quota
+UPLOAD_PER_MINUTE = 10
+
+_hits = defaultdict(deque)
+
+
+def rate_limit(per_minute):
+    """Reject a client that calls the same route too often (keeps the Groq quota safe)."""
+
+    def check(request: Request):
+        # shortcut: in memory per IP, so it resets on restart and isn't shared between
+        # workers; use a shared store (e.g. Redis) if this is ever hosted.
+        now = time.monotonic()
+        hits = _hits[(request.client.host if request.client else "?", request.url.path)]
+        while hits and now - hits[0] > 60:
+            hits.popleft()
+        if len(hits) >= per_minute:
+            raise HTTPException(status_code=429, detail="Too many requests. Wait a minute and try again.",
+                                headers={"Retry-After": "60"})
+        hits.append(now)
+
+    return check
 
 
 class Turn(BaseModel):
     role: Literal["user", "assistant"]  # clients can't inject system prompts
-    content: str
+    content: str = Field(max_length=20000)
 
 
 class ChatRequest(BaseModel):
@@ -38,14 +64,16 @@ def get_graph():
     return build_graph()
 
 
-@app.post("/api/chat")
+@app.post("/api/chat", dependencies=[Depends(rate_limit(CHAT_PER_MINUTE))])
 def chat(request: ChatRequest):
     """Answer one question. The server keeps no state: send `history` back each time."""
     message = request.message.strip()
     if not message:
         raise HTTPException(status_code=400, detail="Type a question first.")
+    if len(message) > MAX_MESSAGE_CHARS:
+        raise HTTPException(status_code=400, detail=f"Keep your question under {MAX_MESSAGE_CHARS} characters.")
 
-    history = [turn.model_dump() for turn in request.history]
+    history = [turn.model_dump() for turn in request.history][-MAX_HISTORY_TURNS:]
     history.append({"role": "user", "content": message})
 
     try:
@@ -59,7 +87,7 @@ def chat(request: ChatRequest):
     return {"reply": reply, "history": history + [{"role": "assistant", "content": reply}]}
 
 
-@app.post("/api/upload")
+@app.post("/api/upload", dependencies=[Depends(rate_limit(UPLOAD_PER_MINUTE))])
 def upload(file: UploadFile = File(...)):
     """Make an uploaded CSV the expenses the chatbot answers from."""
     content = file.file.read(MAX_UPLOAD_BYTES + 1)
