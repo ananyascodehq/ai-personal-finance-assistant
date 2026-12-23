@@ -36,7 +36,7 @@ npm.cmd --prefix frontend run dev -- --host 127.0.0.1 --port 5173 --strictPort
 
 ## Review and save
 
-Choose a JPEG or PNG up to 10 MiB and 20 megapixels, then select **Process Receipt**. Check the merchant, date, amount and category. Fill missing fields, confirm that the reviewed amount is in INR, and save it. Ambiguous fields can require manual review.
+Open **Receipts** in the sidebar, or the paperclip in the chat window. Choose a JPEG or PNG up to 10 MiB and 20 megapixels, then select **Process Receipt**. Check the merchant, date, amount and category. Fill missing fields, confirm that the reviewed amount is in INR, and save it. Ambiguous fields can require manual review.
 
 For foreign receipts, select the original currency and check the original amount and date. Enter a verified INR amount or use a manual exchange rate for a supported currency. Live reference rates default to disabled. Keep them disabled for local verification. Authorized normal usage can enable the existing automatic reference-rate conversion with `RECEIPT_ENABLE_LIVE_RATES=1`.
 
@@ -88,6 +88,6 @@ Browser tests require installed Microsoft Edge or Playwright Chromium with the c
 
 Use one backend process. Synchronization and retry protection are process-local and have no durability across crashes, restarts or multiple workers. The shared React application includes chatbot and receipt navigation. Successful uploads clear the chat history and receipt review. Successful or uncertain saves clear chat history, and uncertain receipt confirmations can retry the same review.
 
-The dashboard source is pending. Member S can fetch `GET /api/expenses/analysis` on dashboard entry and again after successful CSV upload or receipt confirmation. It returns the existing `transactions`, `total`, `date_range`, `by_category`, `highest_category`, `top_3`, `monthly_summary`, `unusual_expenses`, `insights` and `warnings` structure. The empty response has zero transactions and total, empty categories and a null date range. The `POST /analyze` file endpoint remains available. Vite's proxy accepts `RECEIPT_API_TARGET` for the loopback shared API.
+The React dashboard fetches `GET /api/expenses/analysis` on load and again after a CSV upload, a receipt confirmation or a chat answer. It returns the existing `transactions`, `total`, `date_range`, `by_category`, `highest_category`, `top_3`, `monthly_summary`, `unusual_expenses`, `insights` and `warnings` structure. The empty response has zero transactions and total, empty categories and a null date range. The `POST /analyze` file endpoint remains available. Vite's proxy accepts `RECEIPT_API_TARGET` for the loopback shared API.
 
 The production build and browser tests use the shared React entry point. `backend.main:app` remains as test infrastructure for the isolated receipt API regression tests. Keep real receipt data and signed review evidence out of logs and the repository.

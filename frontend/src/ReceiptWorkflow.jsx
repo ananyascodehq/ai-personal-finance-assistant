@@ -1,5 +1,8 @@
 import { useEffect, useId, useRef, useState } from "react";
+import { DropZone } from "./DropZone.jsx";
 import { FinancialVerification } from "./FinancialVerification.jsx";
+import { Icon } from "./Icon.jsx";
+import { Reply } from "./Reply.jsx";
 import { confirmExpense, convertReceipt, processImage } from "./receiptApi.js";
 import "./receipt.css";
 
@@ -21,6 +24,14 @@ function amountForComparison(amount) {
   return decimals ? `${whole}.${decimals}` : whole;
 }
 
+function fileSize(bytes) {
+  return bytes < 1024 * 1024 ? `${Math.ceil(bytes / 1024)} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+}
+
+const inrFormat = new Intl.NumberFormat("en-IN", {
+  style: "currency", currency: "INR", minimumFractionDigits: 2, maximumFractionDigits: 20,
+});
+
 function validateImage(file) {
   if (!file.size) return "The selected file is empty. Choose another image.";
   if (file.size > MAX_FILE_BYTES) return "Choose a receipt image that is 10 MiB or smaller.";
@@ -32,6 +43,7 @@ function validateImage(file) {
 
 function ReceiptPreview({ file }) {
   const [preview, setPreview] = useState(null);
+  const [large, setLarge] = useState(false);
 
   useEffect(() => {
     const url = URL.createObjectURL(file);
@@ -40,9 +52,11 @@ function ReceiptPreview({ file }) {
   }, [file]);
 
   return preview?.file === file && (
-    <figure className="receipt-preview">
-      <img src={preview.url} alt="Selected receipt preview" />
-      <figcaption>{file.name}</figcaption>
+    <figure className={`receipt-preview ${large ? "large" : ""}`}>
+      <button type="button" aria-label={large ? "Shrink receipt" : "Enlarge receipt"} onClick={() => setLarge(!large)}>
+        <img src={preview.url} alt="Selected receipt preview" />
+      </button>
+      <figcaption><strong>{file.name}</strong><span>{fileSize(file.size)}</span></figcaption>
     </figure>
   );
 }
@@ -94,7 +108,20 @@ function ReceiptReview({ extracted, saving, disabled, error, onConfirm, apiBaseU
     || (extractedOriginalCurrency === "INR" && amountForComparison(draft.amount) !== originalNumericAmount)
   );
 
+  const verification = extracted.financial_verification;
+  const [detailsOpen, setDetailsOpen] = useState(
+    !draft.merchant || !draft.date || !draft.amount || !draft.category
+    || extracted.currency !== "INR" || extracted.warnings.length > 0 || Boolean(extracted.date_needs_review)
+    || Boolean(verification && verification.status !== "consistent"),
+  );
+  // The scanned lines and the totals check stop applying once the original amount is edited.
+  const scanned = verification && !originalEdited ? verification : null;
+
   useEffect(() => heading.current.focus(), []);
+
+  useEffect(() => {
+    if (error) setDetailsOpen(true);
+  }, [error]);
 
   useEffect(() => {
     if (!canConvert || (!requestedManualRate && !(extracted.conversion_enabled && referenceMode))) return;
@@ -185,8 +212,10 @@ function ReceiptReview({ extracted, saving, disabled, error, onConfirm, apiBaseU
     const value = amount.trim();
     if (!merchant.trim() || !category.trim() || !date || !event.currentTarget.elements.date.validity.valid) {
       setValidation("Enter a merchant, a valid transaction date, and a category.");
+      setDetailsOpen(true);
     } else if (!isPositiveDecimal(value)) {
       setValidation("Enter a positive amount using digits and a decimal point if needed.");
+      setDetailsOpen(true);
     } else if (!inRupees) {
       setValidation("Confirm that the reviewed amount is in INR.");
     } else {
@@ -216,9 +245,11 @@ function ReceiptReview({ extracted, saving, disabled, error, onConfirm, apiBaseU
   }
 
   return (
-    <section className="receipt-card">
-      <h2 ref={heading} tabIndex={-1}>Review receipt</h2>
-      <p>Check the extracted details and fill in any missing fields before saving.</p>
+    <>
+      <Reply>
+        <h2 ref={heading} tabIndex={-1}>Review receipt</h2>
+        <p>I read this receipt. Please check it before I add it.</p>
+      </Reply>
       {(extracted.currency !== "INR" || extracted.warnings.length > 0) && (
         <ul className="receipt-warnings">
           {foreignCurrency && (
@@ -236,9 +267,29 @@ function ReceiptReview({ extracted, saving, disabled, error, onConfirm, apiBaseU
           {extracted.warnings.map((warning, index) => <li key={index}>{warning}</li>)}
         </ul>
       )}
-      <FinancialVerification result={extracted.financial_verification} originalEdited={originalEdited} />
-      <form onSubmit={submit} noValidate aria-busy={saving || converting}>
+      <form className="receipt-card" onSubmit={submit} noValidate aria-busy={saving || converting}>
         <fieldset disabled={saving || disabled}>
+          <div className="receipt-total">
+            <div>
+              <strong>{draft.merchant.trim() || "Merchant needed"}</strong>
+              <span>{draft.date || "Date needed"}</span>
+            </div>
+            <strong>{isPositiveDecimal(amount.trim()) ? inrFormat.format(amount.trim()) : "Amount needed"}</strong>
+          </div>
+          {scanned?.components.length > 0 && (
+            <dl className="receipt-lines">
+              {scanned.components.map(({ label, amount: value, currency }) => (
+                <div key={label}><dt>{label}</dt><dd>{currency ? `${currency} ` : ""}{value}</dd></div>
+              ))}
+            </dl>
+          )}
+          <div className="receipt-tags">
+            {scanned?.status === "consistent" && <span className="good"><Icon name="check" size={12} />Totals match</span>}
+            {scanned?.status === "mismatch" && <span className="check">Check totals</span>}
+            <span>{draft.category.trim() || "Category needed"}</span>
+          </div>
+          <details className="receipt-details" open={detailsOpen} onToggle={(event) => setDetailsOpen(event.currentTarget.open)}>
+          <summary>Edit details</summary>
           <div className="receipt-fields">
             <label>
               Merchant name
@@ -340,6 +391,8 @@ function ReceiptReview({ extracted, saving, disabled, error, onConfirm, apiBaseU
             Amount (INR)
             <input name="amount" inputMode="decimal" value={amount} onChange={edit} placeholder="0.00" required />
           </label>
+          <FinancialVerification result={verification} originalEdited={originalEdited} />
+          </details>
           <label className="receipt-checkbox">
             <input type="checkbox" required checked={inRupees} onChange={(event) => {
               setInRupees(event.target.checked);
@@ -352,7 +405,7 @@ function ReceiptReview({ extracted, saving, disabled, error, onConfirm, apiBaseU
           <button type="submit" disabled={converting}>{saving ? "Saving expense…" : "Confirm & Add Expense"}</button>
         </fieldset>
       </form>
-    </section>
+    </>
   );
 }
 
@@ -369,7 +422,7 @@ function SavedReceipt({ expense, onStartOver }) {
   );
 }
 
-export function ReceiptWorkflow({ apiBaseUrl = "", disabled = false, onSavingChange, onSaved, onSaveUncertain }) {
+export function ReceiptWorkflow({ apiBaseUrl = "", disabled = false, onSavingChange, onReviewChange, onSaved, onSaveUncertain }) {
   const input = useRef(null);
   const uploadHelp = useId();
   const pendingProcess = useRef(null);
@@ -383,6 +436,7 @@ export function ReceiptWorkflow({ apiBaseUrl = "", disabled = false, onSavingCha
   const saving = step === "saving";
 
   useEffect(() => () => pendingProcess.current?.abort(), []);
+  useEffect(() => onReviewChange?.(Boolean(extracted)), [extracted, onReviewChange]);
 
   function selectImage(nextFile) {
     pendingProcess.current?.abort();
@@ -450,11 +504,21 @@ export function ReceiptWorkflow({ apiBaseUrl = "", disabled = false, onSavingCha
 
   return (
     <div className="receipt-workflow">
-      <section className="receipt-card">
-        <h2>Upload receipt</h2>
-        <p id={uploadHelp}>Choose a JPEG or PNG image up to 10 MiB.</p>
-        <label>
-          Receipt image
+      <Reply>
+        <p id={uploadHelp}>Add a photo of your receipt (JPEG or PNG, up to 10 MiB). You check the details before anything is saved.</p>
+      </Reply>
+      {file && <ReceiptPreview file={file} />}
+      <DropZone className={file ? "receipt-actions" : "prompt"} hidden={Boolean(expense)}
+        disabled={disabled || saving || Boolean(file)} onFile={selectImage}>
+        {!file && (
+          <>
+            <span className="badge"><Icon name="upload" size={20} /></span>
+            <h2>Upload your receipt</h2>
+            <p>Drag a photo here or choose one.</p>
+          </>
+        )}
+        <label className={`receipt-file ${file ? "" : "primary"}`}>
+          {file ? <span>Replace<span className="visually-hidden"> receipt image</span></span> : "Choose receipt image"}
           <input
             ref={input}
             type="file"
@@ -464,20 +528,19 @@ export function ReceiptWorkflow({ apiBaseUrl = "", disabled = false, onSavingCha
             onChange={(event) => selectImage(event.currentTarget.files[0] ?? null)}
           />
         </label>
-        {file && <ReceiptPreview file={file} />}
-        <div className="receipt-actions">
-          <button type="button" disabled={disabled || !file || processing || Boolean(extracted)} onClick={process}>
+        {!extracted && (
+          <button type="button" disabled={disabled || !file || processing} onClick={process}>
             {processing ? "Processing receipt…" : "Process Receipt"}
           </button>
-          {file && (
-            <button type="button" className="receipt-secondary" disabled={disabled || saving} onClick={() => selectImage(null)}>
-              Clear image
-            </button>
-          )}
-        </div>
-        {processing && <p role="status">Reading the receipt image…</p>}
-        {!extracted && error && <p className="receipt-error" role="alert">{error}</p>}
-      </section>
+        )}
+        {file && (
+          <button type="button" className="receipt-secondary" disabled={disabled || saving} onClick={() => selectImage(null)}>
+            Clear image
+          </button>
+        )}
+      </DropZone>
+      {processing && <Reply><p role="status">Reading the receipt image…</p></Reply>}
+      {!extracted && error && <p className="receipt-error" role="alert">{error}</p>}
       {extracted && <ReceiptReview extracted={extracted} saving={saving} disabled={disabled} error={error} onConfirm={save} apiBaseUrl={apiBaseUrl} />}
       {expense && <SavedReceipt expense={expense} onStartOver={() => {
         selectImage(null);

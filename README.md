@@ -11,9 +11,9 @@ All three share one expense file, so a receipt or an upload shows up in the chat
 ## How it fits together
 
 ```
-React chat screen  ->  FastAPI (backend/api.py)  ->  LangGraph chatbot
+React app          ->  FastAPI (backend/api.py)  ->  LangGraph chatbot
    (frontend/)            /api/chat, /api/upload       router -> expense tools  -> active expenses.csv
-                          /analyze, /dashboard                -> finance docs (RAG, Chroma)
+                          /api/expenses/analysis              -> finance docs (RAG, Chroma)
 ```
 
 The chatbot router sends spending questions to the expense tools and finance questions to the document search. If the documents have nothing relevant, it says so instead of guessing.
@@ -51,14 +51,14 @@ The last command splits `data/docs/*.md` into chunks and saves them in `data/chr
 
 ## Run
 
-Start the API and the chat screen in two terminals:
+The backend and the UI run separately. Start them in two terminals, both from the project folder:
 
 ```powershell
 .\venv\Scripts\python.exe -m uvicorn backend.api:app
 npm --prefix frontend run dev
 ```
 
-Open http://localhost:5173. Try "How much did I spend in total?", "Where can I save money?" or "What is the 50/30/20 rule?", or use **Upload CSV** to load your own file. The API is on http://localhost:8000 (interactive docs at `/docs`).
+Open http://localhost:5173 for the UI. Try "How much did I spend in total?", "Where can I save money?" or "What is the 50/30/20 rule?", or choose a CSV and select **Analyze** to load your own file (it replaces the current expenses). Attach a receipt with the paperclip in the chat. The API is on http://localhost:8000 (interactive docs at `/docs`).
 
 To chat in the terminal instead:
 
@@ -93,7 +93,7 @@ $env:RUN_LLM_TESTS=1; $env:RUN_RECEIPT_OCR_SMOKE=1; .\venv\Scripts\python.exe -m
 | `backend/chatbot/` | `llm.py` (model and fallback), `graph.py` (router and nodes), `tools.py` (expense tools), `knowledge.py` and `finance.py` (document search and answers) |
 | `backend/analysis/` | CSV loading and cleaning, insights, dashboard |
 | `backend/receipts/` | receipt OCR, categories and confirmation |
-| `frontend/src/` | React chat screen, receipt review |
+| `frontend/src/` | React app: spending dashboard, chat window, receipt review |
 | `data/docs/` | the 12 finance documents used for general questions |
 | `data/test_data/` | sample and edge-case CSV files |
 | `tests/` | pytest suite |
