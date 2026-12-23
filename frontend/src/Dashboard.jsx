@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { DailySpending } from './DailySpending.jsx'
+import { DropZone } from './DropZone.jsx'
 import { money } from './format.js'
 import { Icon } from './Icon.jsx'
 
@@ -133,6 +134,8 @@ function Summary({ analysis, onAsk }) {
 export function Dashboard({
   analysis, loading, error, updatedAt, file, lastFile, busy, uploading, uploadError, notice, onChoose, onAnalyze, onRefresh, onAsk,
 }) {
+  const empty = analysis?.transactions === 0
+
   function choose(event) {
     const chosen = event.target.files[0]
     event.target.value = '' // so the same file can be picked again
@@ -147,7 +150,14 @@ export function Dashboard({
       </header>
 
       <section className="card">
-        <div className="upload-row">
+        <DropZone className={empty ? 'prompt' : 'upload-row'} disabled={busy} onFile={onChoose}>
+          {empty && (
+            <>
+              <span className="badge"><Icon name="upload" size={20} /></span>
+              <h2>Upload your expenses to get started</h2>
+              <p>Drag your CSV file here or choose it, then select Analyze. You can also add a receipt from the chat.</p>
+            </>
+          )}
           <div>
             <label className="button file-button">
               Choose file
@@ -156,6 +166,7 @@ export function Dashboard({
             {(file || lastFile) && (
               <span className={`file-name ${file ? '' : 'done'}`}><Icon name="file" size={16} />{file?.name ?? lastFile}</span>
             )}
+            {!empty && !file && <span className="drop-hint">or drag a CSV here</span>}
           </div>
           <div>
             <button type="button" className="button primary" disabled={busy || !file} onClick={onAnalyze}>
@@ -163,7 +174,7 @@ export function Dashboard({
             </button>
             <button type="button" className="button outline" disabled={uploading} onClick={onRefresh}>Refresh</button>
           </div>
-        </div>
+        </DropZone>
         <p className="hint">
           Analyze replaces your current expenses with this file. Dates without a year (like 01-Nov) are read as 2026.
           {updatedAt && ` · Last updated ${updatedAt.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`}
@@ -180,7 +191,6 @@ export function Dashboard({
 
       {error && <p className="card error" role="alert">{error}</p>}
       {!analysis && loading && <p className="card" role="status">Loading your spending…</p>}
-      {analysis?.transactions === 0 && <p className="card">No expenses yet. Choose a CSV above or add a receipt to get started.</p>}
       {analysis?.transactions > 0 && <Summary analysis={analysis} onAsk={onAsk} />}
     </main>
   )

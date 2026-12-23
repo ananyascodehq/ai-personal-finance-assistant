@@ -146,3 +146,42 @@ test("dashboard shows the active data, updates after a receipt and keeps a minim
   await expect(page.getByRole("alert")).toHaveText("Try again.");
   await expect(total).toHaveCount(0);
 });
+
+async function drop(page, target, name, type, content) {
+  const data = await page.evaluateHandle(([name, type, content]) => {
+    const transfer = new DataTransfer();
+    transfer.items.add(new File([content], name, { type }));
+    return transfer;
+  }, [name, type, content]);
+  await target.dispatchEvent("dragover", { dataTransfer: data });
+  await expect(target).toHaveClass(/over/);
+  await target.dispatchEvent("drop", { dataTransfer: data });
+  await expect(target).not.toHaveClass(/over/);
+}
+
+test("prompts for a CSV when there is no data and accepts dropped files", async ({ page }) => {
+  await page.route("**/api/expenses/analysis", (route) => route.fulfill({ json: { transactions: 0, warnings: [] } }));
+  await page.goto("/");
+  await expect(page.getByRole("heading", { name: "Upload your expenses to get started" })).toBeVisible();
+  await page.unroute("**/api/expenses/analysis");
+  const box = page.getByRole("main").locator(".drop-zone");
+  const analyzeButton = page.getByRole("button", { name: "Analyze", exact: true });
+  await drop(page, box, "photo.png", "image/png", "x");
+  await expect(page.getByRole("alert")).toContainText("photo.png is not a CSV file");
+  await expect(analyzeButton).toBeDisabled();
+  await drop(page, box, "dropped.csv", "text/csv", seed);
+  await expect(page.getByRole("alert")).toHaveCount(0);
+  await analyzeButton.click();
+  await expect(page.locator(".app-notice")).toContainText("Now using dropped.csv.");
+  await expect(page.locator(".figure").first()).toContainText("₹100");
+  await expect(page.getByRole("heading", { name: "Upload your expenses to get started" })).toHaveCount(0);
+
+  await page.getByRole("button", { name: "Receipts", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Upload your receipt" })).toBeVisible();
+  const receiptBox = page.locator(".receipt-workflow .drop-zone");
+  await drop(page, receiptBox, "notes.txt", "text/plain", "x");
+  await expect(page.getByRole("alert")).toContainText("Choose a JPEG or PNG");
+  await drop(page, receiptBox, "receipt.png", "image/png", "x");
+  await expect(page.locator(".receipt-preview")).toContainText("receipt.png");
+  await expect(page.getByRole("button", { name: "Process Receipt" })).toBeEnabled();
+});

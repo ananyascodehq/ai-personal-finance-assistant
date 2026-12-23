@@ -44,6 +44,21 @@ export default function App() {
   useEffect(() => { loadAnalysis() }, [])
 
   useEffect(() => {
+    // A file dropped outside a drop box would make the browser leave the app and lose the chat.
+    const block = (event) => {
+      if (event.defaultPrevented || !event.dataTransfer?.types.includes('Files')) return
+      event.preventDefault()
+      event.dataTransfer.dropEffect = 'none'
+    }
+    window.addEventListener('dragover', block)
+    window.addEventListener('drop', block)
+    return () => {
+      window.removeEventListener('dragover', block)
+      window.removeEventListener('drop', block)
+    }
+  }, [])
+
+  useEffect(() => {
     messageList.current.scrollTop = messageList.current.scrollHeight
   }, [chatOpen, view, history, pending, error])
 
@@ -92,6 +107,12 @@ export default function App() {
     }
     setPending(null)
     loadAnalysis() // the chatbot can add expenses
+  }
+
+  function chooseCsv(chosen) {
+    const isCsv = /\.csv$/i.test(chosen.name) // a dropped file skips the picker's filter
+    setUploadError(isCsv ? '' : `${chosen.name} is not a CSV file. Choose a .csv file.`)
+    if (isCsv) setFile(chosen)
   }
 
   async function upload() {
@@ -166,7 +187,7 @@ export default function App() {
 
       <Dashboard analysis={analysis} loading={loading} error={analysisError} updatedAt={updatedAt}
         file={file} lastFile={lastFile} busy={busy} uploading={uploading} uploadError={uploadError} notice={!noticeInChat && noticeLine}
-        onChoose={setFile} onAnalyze={upload} onRefresh={loadAnalysis} onAsk={() => openChat('chat')} />
+        onChoose={chooseCsv} onAnalyze={upload} onRefresh={loadAnalysis} onAsk={() => openChat('chat')} />
 
       <section className="chat-window" role="dialog" aria-label="Finance assistant chat" hidden={!chatOpen}
         onKeyDown={(e) => { if (e.key === 'Escape') minimizeChat() }}>

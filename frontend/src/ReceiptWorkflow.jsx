@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, useState } from "react";
+import { DropZone } from "./DropZone.jsx";
 import { FinancialVerification } from "./FinancialVerification.jsx";
 import { Icon } from "./Icon.jsx";
 import { Reply } from "./Reply.jsx";
@@ -507,7 +508,15 @@ export function ReceiptWorkflow({ apiBaseUrl = "", disabled = false, onSavingCha
         <p id={uploadHelp}>Add a photo of your receipt (JPEG or PNG, up to 10 MiB). You check the details before anything is saved.</p>
       </Reply>
       {file && <ReceiptPreview file={file} />}
-      <div className="receipt-actions" hidden={Boolean(expense)}>
+      <DropZone className={file ? "receipt-actions" : "prompt"} hidden={Boolean(expense)}
+        disabled={disabled || saving || Boolean(file)} onFile={selectImage}>
+        {!file && (
+          <>
+            <span className="badge"><Icon name="upload" size={20} /></span>
+            <h2>Upload your receipt</h2>
+            <p>Drag a photo here or choose one.</p>
+          </>
+        )}
         <label className={`receipt-file ${file ? "" : "primary"}`}>
           {file ? <span>Replace<span className="visually-hidden"> receipt image</span></span> : "Choose receipt image"}
           <input
@@ -529,7 +538,7 @@ export function ReceiptWorkflow({ apiBaseUrl = "", disabled = false, onSavingCha
             Clear image
           </button>
         )}
-      </div>
+      </DropZone>
       {processing && <Reply><p role="status">Reading the receipt image…</p></Reply>}
       {!extracted && error && <p className="receipt-error" role="alert">{error}</p>}
       {extracted && <ReceiptReview extracted={extracted} saving={saving} disabled={disabled} error={error} onConfirm={save} apiBaseUrl={apiBaseUrl} />}
