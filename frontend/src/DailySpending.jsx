@@ -1,9 +1,7 @@
 import { useState } from 'react'
 import { day, everyDay, money } from './format.js'
 
-// Slot for the daily analysis (Sonia). It draws itself as soon as analyze_expenses() returns
-//   "daily_spending": [{"date": "2026-11-01", "amount": 450.0}, ...]   oldest first
-// Until then it shows a placeholder. The format is documented in backend/analysis/README.md.
+// Draws daily_spending from analyze_expenses(): [{"date": "2026-11-01", "total": 450.0}, ...], oldest first.
 export function DailySpending({ daily }) {
   const [hovered, setHovered] = useState(null)
 
@@ -17,7 +15,7 @@ export function DailySpending({ daily }) {
   }
 
   const bars = everyDay(daily)
-  const highest = bars.reduce((top, bar) => (bar.amount > top.amount ? bar : top))
+  const highest = bars.reduce((top, bar) => (bar.total > top.total ? bar : top))
   const shown = hovered ?? highest
   const labelEvery = Math.ceil(bars.length / Math.max(6, Math.floor(bars.length / 10)))
 
@@ -25,13 +23,13 @@ export function DailySpending({ daily }) {
     <section className="card">
       <div className="card-head">
         <h2>Daily spending</h2>
-        <span>{hovered ? '' : 'Highest: '}<strong>{money(shown.amount)}</strong> on {day(shown.date)}</span>
+        <span>{hovered ? '' : 'Highest: '}<strong>{money(shown.total)}</strong> on {day(shown.date)}</span>
       </div>
       <div className="daily-scroll" aria-hidden="true" onMouseLeave={() => setHovered(null)}>
         <div className="daily-plot" style={{ minWidth: bars.length * 14 }}>
           {bars.map((bar, i) => (
             <div key={bar.date} className="daily-day" onMouseEnter={() => setHovered(bar)}>
-              <i style={{ height: `${highest.amount ? (bar.amount / highest.amount) * 100 : 0}%` }} />
+              <i style={{ height: `${highest.total ? (bar.total / highest.total) * 100 : 0}%` }} />
               {i % labelEvery === 0 && <span>{day(bar.date).replace(/ \d{4}$/, '')}</span>}
             </div>
           ))}
@@ -41,7 +39,7 @@ export function DailySpending({ daily }) {
         <summary>Show as a table</summary>
         <table>
           <thead><tr><th>Date</th><th>Spent</th></tr></thead>
-          <tbody>{daily.map(({ date, amount }) => <tr key={date}><td>{date}</td><td>{money(amount)}</td></tr>)}</tbody>
+          <tbody>{daily.map(({ date, total }) => <tr key={date}><td>{date}</td><td>{money(total)}</td></tr>)}</tbody>
         </table>
       </details>
     </section>

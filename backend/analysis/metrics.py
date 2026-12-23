@@ -1,5 +1,5 @@
 import pandas as pd
-
+from backend.analysis.processor import InvalidExpenseFile
 
 def total_spend(df):
     """Total of all expenses."""
@@ -83,3 +83,101 @@ def monthly_summary(df):
         })
         previous_total = total
     return results
+
+def daily_spending(df):
+    """Total spent on each day, in date order: [{'date': '2026-11-01', 'total': 450.0}, ...]."""
+    if df.empty:
+        return []
+    days = df.groupby(df["Date"].dt.strftime("%Y-%m-%d"))["Amount"].sum()
+    return [{"date": day, "total": float(total)} for day, total in days.items()]
+
+WEEKDAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+
+
+def weekday_spending(df):
+    """Total spent on each day of the week, Monday first. Always seven entries."""
+    totals = df.groupby(df["Date"].dt.day_of_week)["Amount"].sum() if not df.empty else {}
+    return [{"day": name, "total": float(totals.get(i, 0.0))} for i, name in enumerate(WEEKDAYS)]
+
+
+def top_expenses(df, n=5):
+    """The n biggest single expenses, largest first."""
+    biggest = df.sort_values("Amount", ascending=False, kind="stable").head(n)
+    return [
+        {
+            "date": row["Date"].strftime("%Y-%m-%d"),
+            "category": row["Category"],
+            "amount": float(row["Amount"]),
+            "description": row["Description"],
+        }
+        for _, row in biggest.iterrows()
+    ]
+
+
+def category_details(df):
+    """One entry per category, biggest first: total, number of expenses, average and share."""
+    if df.empty:
+        return []
+    total = total_spend(df)
+    grouped = (
+        df.groupby("Category")["Amount"]
+        .agg(["sum", "count", "mean"])
+        .sort_values("sum", ascending=False, kind="stable")
+    )
+    return [
+        {
+            "category": name,
+            "total": float(row["sum"]),
+            "count": int(row["count"]),
+            "average": round(float(row["mean"]), 2),
+            "percent": round(float(row["sum"]) / total * 100, 1),
+        }
+        for name, row in grouped.iterrows()
+    ]
+
+
+def summary_stats(df):
+    """Headline numbers for cards: averages, busiest day, days with spending, largest expense."""
+    if df.empty:
+        return {
+            "average_per_transaction": 0.0,
+            "average_per_day": 0.0,
+            "days_with_spending": 0,
+            "busiest_day": None,
+            "largest_expense": None,
+        }
+    days = daily_spending(df)
+    total = total_spend(df)
+    span = (df["Date"].max() - df["Date"].min()).days + 1
+    return {
+        "average_per_transaction": round(total / len(df), 2),
+        "average_per_day": round(total / span, 2),
+        "days_with_spending": len(days),
+        "busiest_day": max(days, key=lambda day: day["total"]),
+        "largest_expense": top_expenses(df, 1)[0],
+    }
+
+
+def filter_expenses(df, start=None, end=None, categories=None):
+    """Keep only expenses inside a date range and/or in the chosen categories.
+    start and end are 'YYYY-MM-DD' (the end day is included). All filters are optional."""
+    try:
+        start_date = pd.Timestamp(start) if start else None
+    except (ValueError, TypeError):
+        raise InvalidExpenseFile(f"Start date {start!r} is not a valid date (use YYYY-MM-DD).")
+    try:
+        end_date = pd.Timestamp(end) if end else None
+    except (ValueError, TypeError):
+        raise InvalidExpenseFile(f"End date {end!r} is not a valid date (use YYYY-MM-DD).")
+    if start_date is not None and end_date is not None and start_date > end_date:
+        raise InvalidExpenseFile("The start date is after the end date.")
+
+    result = df
+    if start_date is not None:
+        result = result[result["Date"] >= start_date]
+    if end_date is not None:
+        result = result[result["Date"] < end_date + pd.Timedelta(days=1)]
+    if categories:
+        wanted = {str(name).strip().lower() for name in categories}
+        result = result[result["Category"].astype(str).str.strip().str.lower().isin(wanted)]
+    return result.reset_index(drop=True)

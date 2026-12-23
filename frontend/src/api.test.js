@@ -31,7 +31,7 @@ test('returns the analysis, the server message, or a fallback', async () => {
 })
 
 test('fills days without spending across a month end', () => {
-  assert.deepEqual(everyDay([{ date: '2026-11-29', amount: 5 }, { date: '2026-12-01', amount: 7 }]), [
-    { date: '2026-11-29', amount: 5 }, { date: '2026-11-30', amount: 0 }, { date: '2026-12-01', amount: 7 },
+  assert.deepEqual(everyDay([{ date: '2026-11-29', total: 5 }, { date: '2026-12-01', total: 7 }]), [
+    { date: '2026-11-29', total: 5 }, { date: '2026-11-30', total: 0 }, { date: '2026-12-01', total: 7 },
   ])
 })

@@ -117,19 +117,9 @@ test("dashboard shows the active data, updates after a receipt and keeps a minim
   await expect(total).toContainText("2 transactions");
   await expect(dashboard.locator(".breakdown li").first()).toContainText("Travel₹30075.0%");
   await expect(dashboard.locator("tbody tr").last()).toContainText("+200%");
-  await expect(dashboard.getByText("Daily spending chart coming soon")).toBeVisible();
-
-  // The slot draws itself once the analysis returns daily_spending.
-  await page.route("**/api/expenses/analysis", async (route) => {
-    const response = await route.fetch();
-    const daily_spending = [{ date: "2026-11-29", amount: 100 }, { date: "2026-12-01", amount: 300 }];
-    await route.fulfill({ json: { ...await response.json(), daily_spending } });
-  });
-  await page.getByRole("button", { name: "Refresh" }).click();
-  await expect(dashboard.locator(".daily-day")).toHaveCount(3);
+  // 2 Nov to 1 Dec, with the days without spending filled in.
+  await expect(dashboard.locator(".daily-day")).toHaveCount(30);
   await expect(dashboard.getByText("Highest: ₹300 on 1 Dec 2026")).toBeVisible();
-  await expect(dashboard.getByText("Daily spending chart coming soon")).toHaveCount(0);
-  await page.unroute("**/api/expenses/analysis");
 
   await page.getByRole("button", { name: "Receipts", exact: true }).click();
   await reviewGrocery(page);
