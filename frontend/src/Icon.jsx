@@ -11,6 +11,11 @@ const PATHS = {
   plus: 'M12 5v14M5 12h14',
   check: 'M5 12l5 5 9-10',
   upload: 'M12 16V4M7 9l5-5 5 5M4 16v4h16v-4',
+  wallet: 'M3 7h16a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2zM3 7l12-4v4M16 13.5h1',
+  tag: 'M3 3h9l9 9-9 9-9-9zM8 8h.01',
+  calendar: 'M4 5h16v16H4zM4 10h16M8 3v4M16 3v4',
+  calendarCheck: 'M4 5h16v16H4zM4 10h16M8 3v4M16 3v4M9 15l2 2 4-4',
+  bars: 'M5 21v-9M12 21V3M19 21V8',
   send: 'M5 12h14M13 6l6 6-6 6',
 }
 

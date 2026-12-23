@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { DailySpending } from './DailySpending.jsx'
 import { DropZone } from './DropZone.jsx'
-import { money } from './format.js'
+import { day, dayRange, money } from './format.js'
 import { Icon } from './Icon.jsx'
 
 const COLORS = ['#4F46E5', '#0EA5E9', '#0F9D74', '#D97706', '#DC2626', '#8B5CF6']
@@ -12,6 +12,15 @@ const count = (n, word) => `${n.toLocaleString('en-IN')} ${word}${n === 1 ? '' :
 function change(row, index) {
   if (row.change_percent === null) return index === 0 ? 'No earlier month' : '–'
   return `${row.change_percent > 0 ? '+' : ''}${row.change_percent}%`
+}
+
+function Figure({ icon, label, value, note }) {
+  return (
+    <div className="card figure">
+      <span className="figure-icon"><Icon name={icon} /></span>
+      <div><span>{label}</span><strong>{value}</strong>{note && <span>{note}</span>}</div>
+    </div>
+  )
 }
 
 function Donut({ categories, total }) {
@@ -43,21 +52,23 @@ function Summary({ analysis, onAsk }) {
   }))
   const unusual = analysis.unusual_expenses
   const tied = highest.categories.length > 1
+  const { summary_stats: stats, weekday_spending: weekdays } = analysis
+  const highestWeekday = Math.max(...weekdays.map(({ total }) => total))
 
   return (
     <>
       <section className="figures">
-        <div className="card figure">
-          <span>Total spending</span><strong>{money(total)}</strong><span>{count(analysis.transactions, 'transaction')}</span>
-        </div>
-        <div className="card figure">
-          <span>{tied ? 'Highest categories (tied)' : 'Highest category'}</span>
-          <strong>{highest.categories.join(', ')}</strong>
-          <span>{money(highest.amount)} {tied ? 'each ' : ''}({highest.percent}% of spending)</span>
-        </div>
-        <div className="card figure">
-          <span>Period</span><strong className="period">{range.start} to {range.end}</strong><span>{count(months.length, 'month')}</span>
-        </div>
+        <Figure icon="wallet" label="Total spending" value={money(total)} note={count(analysis.transactions, 'transaction')} />
+        <Figure icon="tag" label={tied ? 'Highest categories (tied)' : 'Highest category'} value={highest.categories.join(', ')}
+          note={`${money(highest.amount)}${tied ? ' each' : ''} · ${highest.percent}%`} />
+        <Figure icon="calendar" label="Period" value={dayRange(range.start, range.end)} note={count(months.length, 'month')} />
+      </section>
+
+      <section className="figures stats">
+        <Figure icon="receipt" label="Avg. transaction" value={money(stats.average_per_transaction)} />
+        <Figure icon="logo" label="Avg. per day" value={money(stats.average_per_day)} />
+        <Figure icon="calendarCheck" label="Days with spending" value={stats.days_with_spending} />
+        <Figure icon="bars" label="Busiest day" value={day(stats.busiest_day.date)} />
       </section>
 
       <section className="card">
@@ -75,7 +86,33 @@ function Summary({ analysis, onAsk }) {
         </div>
       </section>
 
+      <section className="card">
+        <h2>Category details</h2>
+        <div className="table-scroll" tabIndex={0}>
+          <table>
+            <thead><tr><th>Category</th><th>Total</th><th>Expenses</th><th>Average</th><th>Share</th></tr></thead>
+            <tbody>
+              {analysis.category_details.map((row) => (
+                <tr key={row.category}>
+                  <td>{row.category}</td><td><strong>{money(row.total)}</strong></td><td>{row.count}</td><td>{money(row.average)}</td><td>{row.percent}%</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </section>
+
       <DailySpending daily={analysis.daily_spending} />
+
+      <section className="card">
+        <h2>Spending by weekday</h2>
+        {weekdays.map(({ day: name, total: spent }) => (
+          <div key={name} className="top-category">
+            <div><strong>{name}</strong><span>{money(spent)}</span></div>
+            <div className="bar"><div style={{ width: `${highestWeekday ? (spent / highestWeekday) * 100 : 0}%`, background: 'var(--accent)' }} /></div>
+          </div>
+        ))}
+      </section>
 
       <div className="columns">
         <section className="card top-categories">
@@ -93,6 +130,22 @@ function Summary({ analysis, onAsk }) {
           <button type="button" className="link" onClick={onAsk}>Ask the assistant about this →</button>
         </section>
       </div>
+
+      <section className="card">
+        <h2>Top 5 expenses</h2>
+        <div className="table-scroll" tabIndex={0}>
+          <table>
+            <thead><tr><th>Date</th><th>Category</th><th>Description</th><th>Amount</th></tr></thead>
+            <tbody>
+              {analysis.top_expenses.map((expense, i) => (
+                <tr key={i}>
+                  <td>{expense.date}</td><td>{expense.category}</td><td>{expense.description || '–'}</td><td><strong>{money(expense.amount)}</strong></td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </section>
 
       {unusual.length > 0 && (
         <section className="card unusual">

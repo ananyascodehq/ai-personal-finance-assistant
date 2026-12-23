@@ -117,6 +117,15 @@ test("dashboard shows the active data, updates after a receipt and keeps a minim
   await expect(total).toContainText("2 transactions");
   await expect(dashboard.locator(".breakdown li").first()).toContainText("Travel₹30075.0%");
   await expect(dashboard.locator("tbody tr").last()).toContainText("+200%");
+  const stats = dashboard.locator(".stats .figure");
+  await expect(stats.nth(0)).toContainText("₹200");
+  await expect(stats.nth(1)).toContainText("₹13.33");
+  await expect(stats.nth(2)).toContainText("2");
+  await expect(stats.nth(3)).toContainText("1 Dec 2026");
+  const section = (name) => dashboard.locator("section", { has: page.getByRole("heading", { name, exact: true }) });
+  await expect(section("Category details").locator("tbody tr").first()).toHaveText("Travel₹3001₹30075%");
+  await expect(section("Top 5 expenses").locator("tbody tr").first()).toHaveText("2026-12-01TravelTrain₹300");
+  await expect(section("Spending by weekday").locator(".top-category").nth(1)).toHaveText("Tue₹300");
   // 2 Nov to 1 Dec, with the days without spending filled in.
   await expect(dashboard.locator(".daily-day")).toHaveCount(30);
   await expect(dashboard.getByText("Highest: ₹300 on 1 Dec 2026")).toBeVisible();
