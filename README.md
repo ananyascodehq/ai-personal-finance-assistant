@@ -13,7 +13,7 @@ All three share one expense file, so a receipt or an upload shows up in the chat
 ```
 React app          ->  FastAPI (backend/api.py)  ->  LangGraph chatbot
    (frontend/)            /api/chat, /api/upload       router -> expense tools  -> active expenses.csv
-                          /analyze, /dashboard                -> finance docs (RAG, Chroma)
+                          /api/expenses/analysis              -> finance docs (RAG, Chroma)
 ```
 
 The chatbot router sends spending questions to the expense tools and finance questions to the document search. If the documents have nothing relevant, it says so instead of guessing.

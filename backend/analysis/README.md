@@ -3,7 +3,7 @@
 This is the analysis engine behind the AI Personal Finance Assistant Project. It reads an expense CSV, cleans it, calculates the numbers, finds unusual expenses and other observations. The dashboard page and the chatbot both use its results.
 
 ```
-CSV  ->  load_and_clean  ->  metrics + insights  ->  analyze_expenses  ->  /analyze  ->  dashboard page
+CSV  ->  load_and_clean  ->  metrics + insights  ->  analyze_expenses  ->  /api/expenses/analysis  ->  React dashboard
                                       |
                                       +-> the chatbot calls the same metrics functions as tools
 ```
@@ -27,8 +27,7 @@ Date,Category,Amount,Description
 | `metrics.py` | Totals, category spending, highest category, unusual expenses, monthly summary |
 | `insights.py` | Turns the numbers into sentences (`generate_insights`) |
 | `analyze.py` | `analyze_expenses` / `analyze_file`: everything in one JSON-safe result |
-| `api.py` | FastAPI app: `/analyze`, `/health`, `/dashboard` |
-| `dashboard.html` | The dashboard page (upload, cards, chart, insights, tables) |
+| `api.py` | FastAPI app: `/analyze`, `/health` |
 | `expenses.py` | `receipt_to_row` and `add_expenses` for adding confirmed receipts |
 
 ## What the cleaning does with bad data
@@ -107,7 +106,7 @@ Run the combined server (analysis, chat and upload endpoints):
 python -m uvicorn backend.api:app --reload
 ```
 
-- Dashboard page: http://127.0.0.1:8000/dashboard (upload a CSV, see the summary)
+- Dashboard: http://127.0.0.1:8000 (the React app in `frontend/`, see the main README for building it)
 - API docs and test panel: http://127.0.0.1:8000/docs
 
 To run only the analysis API: `python -m uvicorn backend.analysis.api:app --reload`
@@ -118,14 +117,13 @@ Endpoints in this module:
 |---|---|
 | `POST /analyze` | Upload a CSV (form field `file`, optional `default_year`); returns the result above. Bad files return HTTP 400 with a message |
 | `GET /health` | Returns `{"status": "ok"}` |
-| `GET /dashboard` | The dashboard page |
 
-The dashboard also sends each uploaded file to `/api/upload` (added by the chatbot side), so the chatbot answers from the same data you see on the page.
+The dashboard uploads files to `/api/upload` and reads the result from `/api/expenses/analysis` (both in `backend/api.py`), so the chatbot answers from the same data you see on the page.
 
 ## Tests
 
 ```
-python -m pytest tests\test_processor.py tests\test_clean_amount.py tests\test_clean_category.py tests\test_metrics.py tests\test_load_and_clean.py tests\test_spending_monthly.py tests\test_all_files.py tests\test_insights.py tests\test_analyze.py tests\test_api.py tests\test_expenses.py tests\test_dashboard.py tests\test_end_to_end.py
+python -m pytest tests\test_processor.py tests\test_clean_amount.py tests\test_clean_category.py tests\test_metrics.py tests\test_load_and_clean.py tests\test_spending_monthly.py tests\test_all_files.py tests\test_insights.py tests\test_analyze.py tests\test_api.py tests\test_expenses.py tests\test_end_to_end.py
 ```
 
 The tests run against the CSV files in `data/test_data/`:
