@@ -13,7 +13,7 @@ const EXAMPLES = [
   'What are my top 3 expense categories?',
   'How much emergency fund should I maintain?',
 ]
-const CHIPS = ['Where did I overspend?', 'Biggest purchases']
+const CHIPS = ['Where did I overspend?', 'Where can I save money?']
 
 export default function App() {
   const [history, setHistory] = useState([])
