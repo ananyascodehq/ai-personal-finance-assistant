@@ -7,11 +7,9 @@ import logging
 import time
 from collections import defaultdict, deque
 from functools import lru_cache
-from pathlib import Path
 from typing import Literal
 
 from fastapi import Depends, File, HTTPException, Request, UploadFile
-from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from backend.analysis.api import app
@@ -23,8 +21,6 @@ from backend.expense_storage import ExpenseStorageError, read_expenses, replace_
 from backend.receipts.router import router as receipt_router
 
 app.include_router(receipt_router)
-
-FRONTEND_BUILD = Path(__file__).resolve().parents[1] / "frontend/dist"
 
 MAX_UPLOAD_BYTES = 5 * 1024 * 1024
 MAX_MESSAGE_CHARS = 2000
@@ -121,12 +117,3 @@ def active_analysis():
         raise HTTPException(status_code=400, detail="The file is not a readable CSV.") from None
     except (ExpenseStorageError, OSError):
         raise HTTPException(status_code=503, detail="The expense file could not be read. Try again.") from None
-
-
-def serve_frontend(app, build):
-    """Serve the built React app at /. Without a build, only the API runs."""
-    if (build / "index.html").is_file():
-        app.mount("/", StaticFiles(directory=build, html=True), name="frontend")
-
-
-serve_frontend(app, FRONTEND_BUILD)  # keep last: routes added after a mount at / are never reached

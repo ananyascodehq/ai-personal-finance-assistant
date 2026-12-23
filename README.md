@@ -51,23 +51,14 @@ The last command splits `data/docs/*.md` into chunks and saves them in `data/chr
 
 ## Run
 
-Build the UI once (and again after frontend changes), then start the app:
-
-```powershell
-npm --prefix frontend run build
-.\venv\Scripts\python.exe -m uvicorn backend.api:app
-```
-
-Open http://localhost:8000. The backend serves both the UI and the API.
-
-While working on the frontend, use two terminals instead, so changes show up straight away at http://localhost:5173:
+The backend and the UI run separately. Start them in two terminals, both from the project folder:
 
 ```powershell
 .\venv\Scripts\python.exe -m uvicorn backend.api:app
 npm --prefix frontend run dev
 ```
 
-Try "How much did I spend in total?", "Where can I save money?" or "What is the 50/30/20 rule?", or choose a CSV and select **Analyze** to load your own file (it replaces the current expenses). Attach a receipt with the paperclip in the chat. Interactive API docs are at http://localhost:8000/docs.
+Open http://localhost:5173 for the UI. Try "How much did I spend in total?", "Where can I save money?" or "What is the 50/30/20 rule?", or choose a CSV and select **Analyze** to load your own file (it replaces the current expenses). Attach a receipt with the paperclip in the chat. The API is on http://localhost:8000 (interactive docs at `/docs`).
 
 To chat in the terminal instead:
 

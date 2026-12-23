@@ -106,7 +106,7 @@ Run the combined server (analysis, chat and upload endpoints):
 python -m uvicorn backend.api:app --reload
 ```
 
-- Dashboard: http://127.0.0.1:8000 (the React app in `frontend/`, see the main README for building it)
+- Dashboard: http://localhost:5173 (the React app in `frontend/`, started separately, see the main README)
 - API docs and test panel: http://127.0.0.1:8000/docs
 
 To run only the analysis API: `python -m uvicorn backend.analysis.api:app --reload`
