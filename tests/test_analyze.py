@@ -11,8 +11,10 @@ BAD_FILES = {"11_wrong_column_names.csv", "12_missing_column.csv"}
 GOOD_FILES = sorted(p.name for p in DATA.glob("*.csv") if p.name not in BAD_FILES)
 
 EXPECTED_KEYS = {
-    "transactions", "total", "date_range", "by_category", "highest_category",
-    "top_3", "monthly_summary", "unusual_expenses", "insights", "warnings",
+     "transactions", "total", "date_range", "by_category", "highest_category",
+    "top_3", "monthly_summary", "daily_spending", "weekday_spending",
+    "top_expenses", "category_details", "summary_stats", "unusual_expenses",
+    "insights", "warnings", "filters",
 }
 
 
