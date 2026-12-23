@@ -1,4 +1,4 @@
-"""Does the model pick the right tool for each question in question_set.py?
+r"""Does the model pick the right tool for each question in question_set.py?
 
 Calls a real model, so it is skipped unless asked for (PowerShell):
     $env:RUN_LLM_TESTS=1; .\venv\Scripts\python.exe -m pytest tests/test_tool_choice.py
