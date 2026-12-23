@@ -115,7 +115,32 @@
         <ul class="legend" id="legend"></ul>
       </div>
     </div>
+<div class="stats">
+  <div class="stat"><div class="label">Average per transaction</div><div class="value" id="avgtransaction">-</div></div>
+  <div class="stat"><div class="label">Average per day</div><div class="value" id="avgday">-</div></div>
+  <div class="stat"><div class="label">Days with spending</div><div class="value" id="daysspending">-</div></div>
+  <div class="stat"><div class="label">Busiest day</div><div class="value" id="busiestday">-</div></div>
+</div>
 
+<div class="card">
+  <h2>Daily spending</h2>
+  <div id="dailychart"></div>
+</div>
+
+<div class="card">
+  <h2>Spending by weekday</h2>
+  <div id="weekdaychart"></div>
+</div>
+
+<div class="card">
+  <h2>Top five expenses</h2>
+  <div id="topexpenses"></div>
+</div>
+
+<div class="card">
+  <h2>Category details</h2>
+  <div id="categorydetails"></div>
+</div>
     <div class="card">
       <h2>Insights</h2>
       <ul class="insights" id="insights"></ul>
@@ -311,6 +336,52 @@
     } else {
       warnCard.hidden = true;
     }
+    // New dashboard metrics
+    const stats = data.summary_stats || {};
+
+    document.getElementById("avgtransaction").textContent =
+      money(stats.average_per_transaction || 0);
+
+    document.getElementById("avgday").textContent =
+      money(stats.average_per_day || 0);
+
+    document.getElementById("daysspending").textContent =
+      stats.days_with_spending ?? 0;
+
+    document.getElementById("busiestday").textContent =
+      stats.busiest_day ? stats.busiest_day.date + " (" + money(stats.busiest_day.total) + ")" : "N/A";
+
+    // Daily spending chart
+    const daily = data.daily_spending || [];
+    document.getElementById("dailychart").innerHTML = daily.length
+      ? daily.map(item =>
+          `<div style="display:flex;gap:12px;align-items:center;margin:8px 0">
+            <span style="width:100px">${item.date}</span>
+            <div style="background:#4f46e5;height:18px;width:${Math.max(2, item.total / Math.max(...daily.map(x => x.total), 1) * 100)}%"></div>
+            <span>${money(item.total)}</span>
+          </div>`
+        ).join("")
+      : "No daily spending data.";
+
+    // Weekday spending
+    const weekdays = data.weekday_spending || [];
+    document.getElementById("weekdaychart").innerHTML = weekdays.map(item =>
+      `<div style="margin:8px 0">${item.day}: <strong>${money(item.total)}</strong></div>`
+    ).join("") || "No weekday data.";
+
+    // Top expenses
+    const topExpenses = data.top_expenses || [];
+    document.getElementById("topexpenses").innerHTML = topExpenses.length
+      ? `<table><tr><th>Date</th><th>Category</th><th>Description</th><th>Amount</th></tr>
+        ${topExpenses.map(x => `<tr><td>${x.date}</td><td>${x.category}</td><td>${x.description || ""}</td><td>${money(x.amount)}</td></tr>`).join("")}</table>`
+      : "No expenses found.";
+
+    // Category details
+    const categories = data.category_details || [];
+    document.getElementById("categorydetails").innerHTML = categories.length
+      ? `<table><tr><th>Category</th><th>Total</th><th>Count</th><th>Average</th><th>%</th></tr>
+        ${categories.map(x => `<tr><td>${x.category}</td><td>${money(x.total)}</td><td>${x.count}</td><td>${money(x.average)}</td><td>${Number(x.percent).toFixed(1)}%</td></tr>`).join("")}</table>`
+      : "No category data.";
   }
 
   function post(url, file) {
