@@ -42,3 +42,20 @@ export async function uploadExpenses(file) {
   }
   return data
 }
+
+// Returns the spending summary of the active expense data.
+export async function getAnalysis() {
+  let response
+  try {
+    response = await fetch('/api/expenses/analysis')
+  } catch {
+    throw new Error("Can't reach the server. Is the backend running?")
+  }
+
+  const data = await response.json().catch(() => null)
+  if (!response.ok || !data) {
+    const detail = data?.detail
+    throw new Error(typeof detail === 'string' ? detail : "Can't load your spending. Is the backend running?")
+  }
+  return data
+}

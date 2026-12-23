@@ -24,7 +24,7 @@ const extraction = {
 
 async function openReceipt(page) {
   await page.goto("/");
-  await page.getByRole("button", { name: "Receipt processing" }).click();
+  await page.getByRole("button", { name: "Receipts", exact: true }).click();
 }
 
 test("validates file selection, previews JPEG and PNG, and revokes replaced or cleared URLs", async ({ page }) => {
@@ -146,6 +146,7 @@ test("reviews missing and foreign-currency fields, handles a storage failure, an
   await page.getByLabel("Receipt image").setInputFiles(grocery);
   await page.getByRole("button", { name: "Process Receipt" }).click();
   await expect(page.getByText("Merchant name is missing.")).toBeVisible();
+  await expect(page.getByLabel("Merchant name")).toBeVisible();
   await expect(page.getByText(/The receipt shows CHF 54.50/)).toBeVisible();
   await expect(page.getByText(/original amount cannot be saved as INR/)).toBeVisible();
   await expect(page.getByLabel("Amount (INR)")).toHaveValue("");
@@ -577,6 +578,10 @@ test.describe("financial consistency verification", () => {
 
   test("shows the consistent breakdown and calculated amount for an INR receipt", async ({ page }) => {
     const verification = await reviewFixture(page, "consistent");
+    await expect(page.getByText("Totals match")).toBeVisible();
+    await expect(page.locator(".receipt-total")).toContainText("₹113.00");
+    await expect(page.getByLabel("Amount (INR)")).toBeHidden();
+    await page.getByText("Edit details", { exact: true }).click();
     await expect(verification.getByText("Consistent", { exact: true })).toBeVisible();
     await expect(verification.getByText("Subtotal", { exact: true })).toBeVisible();
     await expect(verification.getByText("GST", { exact: true })).toBeVisible();
@@ -591,6 +596,7 @@ test.describe("financial consistency verification", () => {
     await expect(edited).toHaveCount(0);
     await amount.fill("113.000000000000000001");
     await expect(edited).toBeVisible();
+    await expect(page.getByText("Totals match")).toHaveCount(0);
     await amount.fill("113.0");
     await expect(edited).toHaveCount(0);
   });
@@ -603,6 +609,8 @@ test.describe("financial consistency verification", () => {
     });
     const verification = await reviewFixture(page, "mismatch");
     await expect(verification.getByText("Mismatch", { exact: true })).toBeVisible();
+    await expect(page.getByText("Check totals")).toBeVisible();
+    await expect(page.getByText("Totals match")).toHaveCount(0);
     await expect(verification.getByText("INR -3.00", { exact: true })).toBeVisible();
     await expect(verification).toContainText("Review the receipt before saving");
     await expect(page.getByLabel("Amount (INR)")).toHaveValue("110.00");
@@ -625,6 +633,7 @@ test.describe("financial consistency verification", () => {
   test("shows the reason for an inconclusive check without inventing totals", async ({ page }) => {
     const verification = await reviewFixture(page, "inconclusive");
     await expect(verification.getByText("Inconclusive", { exact: true })).toBeVisible();
+    await expect(page.getByText("Totals match")).toHaveCount(0);
     await expect(verification).toContainText("whether the subtotal includes tax");
     await expect(verification.getByText("Calculated payable amount", { exact: true })).toHaveCount(0);
     await expect(verification.getByText("Tolerance", { exact: true })).toHaveCount(0);

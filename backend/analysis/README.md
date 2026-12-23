@@ -62,6 +62,12 @@ The cleaned data is sorted by date.
 - `monthly_summary(df)`: per month, `{month, total, top_category, change_percent}`
 - `unusual_expenses(df)`: expenses more than 2x their own category's median, biggest first, each with a `reason`
 
+**To do, daily spending:** the React dashboard already has a "Daily spending" card waiting for this data. Add a `daily_spending` key to the result of `analyze_expenses()` and the chart appears, with no frontend change. Until then the card says "coming soon". Format: one entry per day with spending, oldest first, days without spending may be left out:
+
+```json
+"daily_spending": [{"date": "2026-11-01", "amount": 450.0}, {"date": "2026-11-03", "amount": 1200.0}]
+```
+
 `insights.py`: `generate_insights(df)` returns a list of sentences:
 
 - Highest category and its share (or a tie), and the top-3 share when there are 4+ categories

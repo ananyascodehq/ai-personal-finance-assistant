@@ -11,8 +11,13 @@ function csvFile(content, name = "expenses.csv") {
   return { name, mimeType: "text/csv", buffer: Buffer.from(content) };
 }
 
+async function analyze(page, file) {
+  await page.getByLabel("Choose file").setInputFiles(file);
+  await page.getByRole("button", { name: "Analyze", exact: true }).click();
+}
+
 async function upload(page, content, name = "expenses.csv") {
-  await page.getByLabel("Upload CSV").setInputFiles(csvFile(content, name));
+  await analyze(page, csvFile(content, name));
   await expect(page.locator(".app-notice")).toContainText(`Now using ${name}.`);
 }
 
@@ -34,16 +39,18 @@ async function reviewGrocery(page, selectImage = true) {
 test("shared app uploads, chats, processes a real receipt and refreshes expenses after a lost save response", async ({ page }, testInfo) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto("/");
-  await expect(page.getByRole("heading", { name: "Finance Assistant" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Spending insights" })).toBeVisible();
   expect((await page.request.get("/health")).ok()).toBeTruthy();
   await upload(page, seed);
+  await page.getByRole("button", { name: "Ask assistant" }).click();
   await page.getByRole("button", { name: "How much did I spend in total?" }).click();
   await expect(page.locator(".message.assistant strong")).toHaveText("Total spent: ₹100");
+  await page.getByRole("button", { name: "Minimize chat" }).click();
 
-  await page.getByLabel("Upload CSV").setInputFiles(csvFile("wrong,columns\n1,2\n", "invalid.csv"));
+  await analyze(page, csvFile("wrong,columns\n1,2\n", "invalid.csv"));
   await expect(page.getByRole("alert")).toContainText("Missing columns");
   await expect(page.locator(".message.assistant strong")).toHaveText("Total spent: ₹100");
-  await page.getByRole("button", { name: "Receipt processing" }).click();
+  await page.getByRole("button", { name: "Receipts", exact: true }).click();
   await reviewGrocery(page);
   expect(await expenseAnalysis(page)).toMatchObject({ transactions: 1, total: 100 });
   await page.getByLabel("Merchant name").fill("Integrated Market");
@@ -69,7 +76,7 @@ test("shared app uploads, chats, processes a real receipt and refreshes expenses
     seed + "2026-12-05,Food,950.00,Integrated Market\r\n",
   );
   expect(await expenseAnalysis(page)).toMatchObject({ transactions: 2, total: 1050 });
-  await page.getByRole("button", { name: "Chatbot" }).click();
+  await page.getByRole("button", { name: "Back to chat" }).click();
   await expect(page.locator(".message.assistant")).toHaveCount(0);
   await page.getByRole("button", { name: "How much did I spend in total?" }).click();
   await expect(page.locator(".message.assistant strong")).toHaveText("Total spent: ₹1,050");
@@ -79,7 +86,7 @@ test("shared app uploads, chats, processes a real receipt and refreshes expenses
 test("replacement clears a local review and rejects an externally replaced dataset's stale review", async ({ page }, testInfo) => {
   await page.goto("/");
   await upload(page, seed);
-  await page.getByRole("button", { name: "Receipt processing" }).click();
+  await page.getByRole("button", { name: "Receipts", exact: true }).click();
   await reviewGrocery(page);
   await upload(page, replacement, "replacement.csv");
   await expect(page.getByRole("heading", { name: "Review receipt" })).toHaveCount(0);
@@ -99,4 +106,43 @@ test("replacement clears a local review and rejects an externally replaced datas
   await page.getByRole("button", { name: "Confirm & Add Expense" }).click();
   await expect(page.getByRole("heading", { name: "Expense added" })).toBeVisible();
   expect(await expenseAnalysis(page)).toMatchObject({ transactions: 2, total: 1050 });
+});
+
+test("dashboard shows the active data, updates after a receipt and keeps a minimized review", async ({ page }) => {
+  await page.goto("/");
+  await upload(page, header + "2026-11-02,Food,100.00,Lunch\r\n2026-12-01,Travel,300.00,Train\r\n");
+  const dashboard = page.getByRole("main");
+  const total = dashboard.locator(".figure").first();
+  await expect(total).toContainText("₹400");
+  await expect(total).toContainText("2 transactions");
+  await expect(dashboard.locator(".breakdown li").first()).toContainText("Travel₹30075.0%");
+  await expect(dashboard.locator("tbody tr").last()).toContainText("+200%");
+  await expect(dashboard.getByText("Daily spending chart coming soon")).toBeVisible();
+
+  // The slot draws itself once the analysis returns daily_spending.
+  await page.route("**/api/expenses/analysis", async (route) => {
+    const response = await route.fetch();
+    const daily_spending = [{ date: "2026-11-29", amount: 100 }, { date: "2026-12-01", amount: 300 }];
+    await route.fulfill({ json: { ...await response.json(), daily_spending } });
+  });
+  await page.getByRole("button", { name: "Refresh" }).click();
+  await expect(dashboard.locator(".daily-day")).toHaveCount(3);
+  await expect(dashboard.getByText("Highest: ₹300 on 1 Dec 2026")).toBeVisible();
+  await expect(dashboard.getByText("Daily spending chart coming soon")).toHaveCount(0);
+  await page.unroute("**/api/expenses/analysis");
+
+  await page.getByRole("button", { name: "Receipts", exact: true }).click();
+  await reviewGrocery(page);
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("dialog")).toBeHidden();
+  await page.getByRole("button", { name: "Ask assistant, 1 receipt waiting for review" }).click();
+  await expect(page.getByLabel("I confirm the amount is in INR")).toBeChecked();
+  await page.getByRole("button", { name: "Confirm & Add Expense" }).click();
+  await expect(page.getByRole("heading", { name: "Expense added" })).toBeVisible();
+  await expect(total).toContainText("₹1,350");
+
+  await page.route("**/api/expenses/analysis", (route) => route.fulfill({ status: 503, json: { detail: "Try again." } }));
+  await page.getByRole("button", { name: "Refresh" }).click();
+  await expect(page.getByRole("alert")).toHaveText("Try again.");
+  await expect(total).toHaveCount(0);
 });
